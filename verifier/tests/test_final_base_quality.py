@@ -6,6 +6,8 @@ from unittest import mock
 import numpy as np
 import torch
 
+from ekido_core.canonical import document_hash
+from ekido_core.recipes import eval_version_document
 from ekido_verifier.evaluate import EvalSet, Evaluation, evaluate_checkpoint
 
 
@@ -18,7 +20,7 @@ class FinalBaseQuality(unittest.TestCase):
     def setUp(self):
         self.spec = {'template': 'llm-lora/v1', 'model': {'id': 'test', 'revision': 'a' * 40}}
         self.eval_set = EvalSet({}, torch.zeros(100), 'e' * 64, recipe_id='review-sentiment')
-        self.policy = {'eval_set_hash': self.eval_set.hash, 'eval_version_hash': 'f' * 64,
+        self.policy = {'eval_set_hash': self.eval_set.hash, 'eval_version_hash': document_hash(eval_version_document('review-sentiment')),
                        'confidence': 0.95, 'bootstrap_resamples': 200,
                        'non_inferiority_margin': 0.02, 'min_absolute': 0.8}
 
