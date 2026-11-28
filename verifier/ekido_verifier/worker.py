@@ -164,6 +164,24 @@ class Verifier:
         self.signed_verdicts[job_id] = (saved["passed"], saved["checkpoint"])
         return self.signed_verdicts[job_id]
 
+    def _saved_pass_for_job(self, job_id: str) -> bool:
+        """Whether a saved final report says this verifier passed a checkpoint of the job. `signed_pass` is memory only, so after a
+        restart the saved reports are what remembers it. A report for the job that says PASS counts, and so does one for the job that no
+        longer verifies: a refund is not signed when the record of the evaluation is in doubt."""
+        if self.state_dir is None:
+            return False
+        for path in self.state_dir.glob("*.json"):
+            try:
+                saved = json.loads(path.read_text(encoding="utf-8"))
+                if "report" not in saved or saved["report"]["job_id"] != job_id:
+                    continue  # a verdict record, another job's report, or another kind of file
+                intact = verify_document(saved, saved["signature"], self.address)
+                if not intact or saved["report"]["verdict"] == "PASS":
+                    return True
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                log.warning("ignoring unreadable verifier state file %s: %s", path.name, exc)
+        return False
+
     def _one_verdict_refusal(self, inputs: dict) -> str | None:
         """Why this verifier must not sign the proposed verdict, or None. Called before signing, with the verdict's job and kind."""
         job_id, passed = inputs.get("job_id"), inputs.get("passed")
@@ -174,7 +192,7 @@ class Verifier:
             return str(exc)
         if earlier is not None and earlier != (passed, checkpoint):
             return "it already signed a different final verdict for this job"
-        if passed is False and any(job == job_id for job, _ in self.signed_pass):
+        if passed is False and (any(job == job_id for job, _ in self.signed_pass) or self._saved_pass_for_job(job_id)):
             return "it holds a final PASS report for this job, so it will not sign a refund"
         return None
 
