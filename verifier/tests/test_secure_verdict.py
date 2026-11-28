@@ -1,3 +1,4 @@
+import time
 import unittest
 import json
 import tempfile
@@ -16,7 +17,7 @@ class SecureVerdict(unittest.TestCase):
         self.fixture = test_payout_check.PayoutCheck("test_accepts_valid_lineage_with_a_restarted_workers_old_key")
         self.fixture.setUp()
         self.key = "0x" + "d" * 64
-        self.fixture.inputs["expiry"] = 1900000000
+        self.fixture.inputs["expiry"] = int(time.time()) + 3600
 
     def sign(self):
         f = self.fixture

@@ -9,6 +9,7 @@ a final PASS report for a job refuses to sign a refund for it, and the memory of
 import copy
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -26,7 +27,7 @@ class OneVerdictPerJob(unittest.TestCase):
     def setUp(self):
         self.f = test_payout_check.PayoutCheck("test_accepts_valid_lineage_with_a_restarted_workers_old_key")
         self.f.setUp()
-        self.f.inputs["expiry"] = 1900000000
+        self.f.inputs["expiry"] = int(time.time()) + 3600
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.options = dict(rpc_url="http://independent-rpc", chain_id=31337, escrow_address=self.f.chain["contract"], state_dir=self.directory.name)

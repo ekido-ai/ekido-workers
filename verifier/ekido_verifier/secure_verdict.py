@@ -1,19 +1,21 @@
 """Fail-closed signing of verdicts with independent chain facts and signed evidence."""
 from __future__ import annotations
 
+import time
 from decimal import Decimal
 
 from eth_account import Account
 from ekido_core.settlement import build_verdict
 from ekido_core.signing import sign_verdict
 
-from .payout_check import MAX_REPORTS, PayoutEvidenceError, check_failed_evidence, check_passing_evidence
+from .payout_check import MAX_REPORTS, PayoutEvidenceError, check_expiry, check_failed_evidence, check_passing_evidence
 from .trusted_chain import read_chain_context
 
 
-def sign_checked_verdict(inputs: dict, spec: dict, policy: dict, *, rpc_url: str, chain_id: int, escrow_address: str, key: str, own_final_reports: dict) -> str:
+def sign_checked_verdict(inputs: dict, spec: dict, policy: dict, *, rpc_url: str, chain_id: int, escrow_address: str, key: str, own_final_reports: dict, now: float | None = None) -> str:
     """Read configured chain, check all evidence, then sign only the checked verdict."""
     try:
+        check_expiry(inputs["expiry"], time.time() if now is None else now)  # the verdict's expiry is part of what is signed, and it comes from the task
         if inputs['passed'] is not True and inputs['passed'] is not False:
             raise PayoutEvidenceError('invalid verdict status')
         if inputs['passed'] is False and not inputs.get('failure_checkpoint_hash'):
