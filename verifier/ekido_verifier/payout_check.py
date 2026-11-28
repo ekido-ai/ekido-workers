@@ -23,6 +23,18 @@ MAX_PROVIDERS = 256
 MAX_REPORTS = 16
 
 
+# A verdict is only good on-chain until its `expiry` (GPUChainEscrow.submitAttestation reverts after it) and the contract sets no upper bound.
+# The Coordinator asks for one hour. A verifier signs nothing that stays valid much longer, or a quorum-signed verdict could be held back
+# and submitted whenever it suits the coordinator.
+MAX_VERDICT_LIFETIME_SECONDS = 24 * 3600
+
+
+def check_expiry(expiry, now: float) -> None:
+    """The verdict must still be valid and must not stay valid for more than a day. Raises PayoutEvidenceError."""
+    _require(type(expiry) is int, "the verdict expiry must be a whole number of seconds")
+    _require(now < expiry <= now + MAX_VERDICT_LIFETIME_SECONDS, "the verdict expiry is outside the allowed window")
+
+
 def _require(condition: bool, message: str) -> None:
     if not condition:
         raise PayoutEvidenceError(message)
