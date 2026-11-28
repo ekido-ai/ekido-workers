@@ -5,3 +5,4 @@ datasets
 numpy
 eth-account
 websockets
+pyrage>=1.4,<2
