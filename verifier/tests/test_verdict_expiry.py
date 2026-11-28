@@ -5,12 +5,14 @@ and sets no upper bound, so without a limit a coordinator could ask for an expir
 and submit it whenever it suits. The coordinator itself asks for one hour.
 """
 
+import time
 import unittest
 from unittest.mock import patch
 
 from ekido_verifier.payout_check import MAX_VERDICT_LIFETIME_SECONDS, PayoutEvidenceError, check_expiry
 from ekido_verifier.secure_verdict import sign_checked_verdict
 
+import test_one_verdict
 import test_payout_check
 import test_secure_verdict
 
@@ -83,6 +85,21 @@ class SigningRespectsTheWindow(unittest.TestCase):
                 sign_checked_verdict(self.f.inputs, self.f.spec, self.f.policy, rpc_url="http://independent-rpc", chain_id=31337, escrow_address=self.f.chain["contract"],
                                      key=self.suite.key, own_final_reports=self.f.own_reports, now=NOW)
 
+
+class RetryWithANewExpiry(unittest.TestCase):
+    """The one-verdict rule compares what was decided, not when it expires: a retry after the first expiry must still be signed."""
+
+    def test_the_same_verdict_with_a_later_expiry_is_signed_again(self):
+        stack = test_one_verdict.OneVerdictPerJob("test_asking_again_for_the_same_verdict_is_fine")
+        stack.setUp()
+        self.addCleanup(stack.doCleanups)
+        first, later = dict(stack.payout), dict(stack.payout)
+        first["expiry"], later["expiry"] = int(time.time()) + 600, int(time.time()) + 3000
+        one = stack.sign(first)
+        again = stack.sign(later)
+        self.assertIsNotNone(one)
+        self.assertIsNotNone(again)
+        self.assertNotEqual(one, again)  # a different expiry is a different signature
 
 if __name__ == "__main__":
     unittest.main()
