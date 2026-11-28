@@ -14,14 +14,14 @@ macOS or Linux:
 
 ```bash
 ./setup.sh
-./join.sh --coordinator wss://gpuchain.duckdns.org/sepolia --name "My GPU" --price 0.002
+./join.sh --coordinator wss://api.ekido.xyz/sepolia --name "My GPU" --price 0.002
 ```
 
 Windows (PowerShell):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
-powershell -ExecutionPolicy Bypass -File .\join.ps1 --coordinator wss://gpuchain.duckdns.org/sepolia --name "My GPU" --price 0.002
+powershell -ExecutionPolicy Bypass -File .\join.ps1 --coordinator wss://api.ekido.xyz/sepolia --name "My GPU" --price 0.002
 ```
 
 The website's "Rent out your GPU" page builds the exact join command for you.
