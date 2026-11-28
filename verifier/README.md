@@ -30,6 +30,10 @@ An independent process that judges checkpoints and signs payouts. It runs apart 
 - Verifiers are run by the team in this prototype, so verification is permissioned, not trustless.
 - A pass means no degradation was detected beyond the agreed margin, not that two models are identical.
 
+## Running it in production
+
+Set a private state folder (`--state-dir` or `VERIFIER_STATE_DIR`), keep it across restarts and back it up with the signing key. It holds the saved final reports and the record of the verdict signed for each job; the rules "one final verdict per job" and "no refund for a job this verifier passed" survive a restart only because of it. Without it both rules live in memory and are forgotten on restart: acceptable for the local demo only.
+
 ## Tests
 
 They run on CPU and need `torch`, `safetensors`, `numpy` and `eth-account`. From this folder:
