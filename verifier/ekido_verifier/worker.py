@@ -86,6 +86,7 @@ class Verifier:
         self.signed_pass: set[tuple[str, str]] = set()  # Final checkpoints this verifier itself passed.
         self.final_reports: dict[tuple[str, str], str] = {}
         self.final_context: dict[tuple[str, str], tuple[dict, dict]] = {}
+        self.final_signed: dict[tuple[str, str], dict] = {}  # The signed reports themselves, to answer a repeated asking.
         self.signed_verdicts: dict[str, tuple[bool, str]] = {}  # job id -> (passed, checkpoint) of the verdict this verifier signed
         self.rpc_url, self.chain_id, self.escrow_address = rpc_url, chain_id, escrow_address
         self.unsafe_local_demo = unsafe_local_demo
@@ -113,6 +114,7 @@ class Verifier:
             self.signed_pass.add(report_key)
         self.final_reports[report_key] = document_hash(report)
         self.final_context[report_key] = context
+        self.final_signed[report_key] = json.loads(json.dumps(report))
 
     def _restore_final_report(self, report_key: tuple[str, str]) -> None:
         if self.state_dir is None:
@@ -126,10 +128,29 @@ class Verifier:
                 raise ValueError("invalid saved final report")
             self.final_reports[report_key] = document_hash(report)
             self.final_context[report_key] = (spec, policy)
+            self.final_signed[report_key] = report
         except FileNotFoundError:
             return
         except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
             log.warning("refusing saved verifier context: %s", exc)
+
+    def _earlier_final_report(self, task: dict) -> dict | None:
+        """This verifier's own signed report for the same final check, if it already did it. The coordinator waits a limited time and
+        then asks again under a new task; a check that outlasts the wait would otherwise be computed again every time and never counted.
+        Only an identical asking is answered this way: same job, checkpoint, reference, spec and policy."""
+        if not task.get("is_final") or not task.get("checkpoint_hash"):
+            return None
+        report_key = (task["job_id"], task["checkpoint_hash"])
+        if report_key not in self.final_signed:
+            self._restore_final_report(report_key)
+        report = self.final_signed.get(report_key)
+        if report is None:
+            return None
+        spec, policy = self.final_context[report_key]
+        same = (report.get("reference_checkpoint_hash") == task.get("reference_hash")
+                and document_hash(spec) == document_hash(task["spec"])
+                and document_hash(policy) == document_hash(task["policy"]))
+        return json.loads(json.dumps(report)) if same else None
 
     # -- one final verdict per job ------------------------------------------------------------------------------------------------------
     # The escrow takes whichever verdict the coordinator submits first, and each verdict is checked on its own evidence. So this verifier
@@ -284,6 +305,10 @@ class Verifier:
         return self._eval_sets[key]
 
     def handle(self, task: dict) -> dict:
+        earlier = self._earlier_final_report(task)
+        if earlier is not None:
+            log.info("job %s: final check already done, sending the signed %s again", task["job_id"], earlier["verdict"])
+            return earlier
         with tempfile.TemporaryDirectory(prefix="verify_") as tmp:
             root = Path(tmp)
             encrypted = any((m or {}).get("format") == "GPCK/2" for m in (task["manifest"], task.get("reference_manifest")))

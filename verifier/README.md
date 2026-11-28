@@ -34,6 +34,8 @@ An independent process that judges checkpoints and signs payouts. It runs apart 
 
 Set a private state folder (`--state-dir` or `VERIFIER_STATE_DIR`), keep it across restarts and back it up with the signing key. It holds the saved final reports and the record of the verdict signed for each job; the rules "one final verdict per job" and "no refund for a job this verifier passed" survive a restart only because of it. Without it both rules live in memory and are forgotten on restart: acceptable for the local demo only.
 
+The saved final report is also sent again when the coordinator repeats the same final check (same job, checkpoint, reference, spec and policy), for example after its wait ran out while this verifier was still computing. Nothing is computed twice.
+
 ## Tests
 
 They run on CPU and need `torch`, `safetensors`, `numpy` and `eth-account`. From this folder:
