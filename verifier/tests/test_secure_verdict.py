@@ -125,7 +125,7 @@ class SecureVerdict(unittest.TestCase):
             restarted = Verifier("http://coordinator", self.key, "cpu", 512, **options)
             with patch("ekido_verifier.secure_verdict.read_chain_context", return_value=f.chain):
                 self.assertIsNotNone(restarted.sign_verdict_task(f.inputs))
-                path = next(Path(directory).glob("*.json"))
+                path = next(p for p in Path(directory).glob("*.json") if not p.name.startswith("verdict-"))  # the saved final report, not the record of what was signed
                 saved = json.loads(path.read_text(encoding="utf-8"))
                 saved["spec"]["total_logical_steps"] = 999
                 path.write_text(json.dumps(saved), encoding="utf-8")

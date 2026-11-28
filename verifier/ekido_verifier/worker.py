@@ -86,6 +86,7 @@ class Verifier:
         self.signed_pass: set[tuple[str, str]] = set()  # Final checkpoints this verifier itself passed.
         self.final_reports: dict[tuple[str, str], str] = {}
         self.final_context: dict[tuple[str, str], tuple[dict, dict]] = {}
+        self.signed_verdicts: dict[str, tuple[bool, str]] = {}  # job id -> (passed, checkpoint) of the verdict this verifier signed
         self.rpc_url, self.chain_id, self.escrow_address = rpc_url, chain_id, escrow_address
         self.unsafe_local_demo = unsafe_local_demo
         self.state_dir = Path(state_dir) if state_dir else None
@@ -129,6 +130,92 @@ class Verifier:
             return
         except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
             log.warning("refusing saved verifier context: %s", exc)
+
+    # -- one final verdict per job ------------------------------------------------------------------------------------------------------
+    # The escrow takes whichever verdict the coordinator submits first, and each verdict is checked on its own evidence. So this verifier
+    # must never sign both a payout and a refund for one job (it could hold a final PASS for one checkpoint and a final FAIL for another).
+    # What it signed is kept in memory and in a small signed file, so a restart does not forget it.
+
+    def _verdict_record_path(self, job_id: str) -> Path | None:
+        if self.state_dir is None:
+            return None
+        return self.state_dir / ("verdict-" + document_hash({"job_id": job_id, "verifier": self.address.lower()}) + ".json")
+
+    def _verdict_signed_before(self, job_id: str) -> tuple[bool, str] | None:
+        """(passed, checkpoint) of the verdict this verifier signed for the job, or None. Raises ValueError for a record that does not verify."""
+        if job_id in self.signed_verdicts:
+            return self.signed_verdicts[job_id]
+        path = self._verdict_record_path(job_id)
+        if path is None:
+            return None
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as exc:
+            raise ValueError("the saved record of an earlier verdict cannot be read") from exc
+        try:
+            ok = (isinstance(saved, dict) and saved["kind"] == "ekido.verifier.verdict.v1" and saved["job_id"] == job_id and saved["signer"].lower() == self.address.lower()
+                  and type(saved["passed"]) is bool and isinstance(saved["checkpoint"], str) and verify_document(saved, saved["signature"], self.address))
+        except (KeyError, TypeError, AttributeError, ValueError):
+            ok = False
+        if not ok:
+            raise ValueError("the saved record of an earlier verdict does not verify")
+        self.signed_verdicts[job_id] = (saved["passed"], saved["checkpoint"])
+        return self.signed_verdicts[job_id]
+
+    def _saved_pass_for_job(self, job_id: str) -> bool:
+        """Whether a saved final report says this verifier passed a checkpoint of the job. `signed_pass` is memory only, so after a
+        restart the saved reports are what remembers it. A report for the job that says PASS counts, and so does one for the job that no
+        longer verifies: a refund is not signed when the record of the evaluation is in doubt."""
+        if self.state_dir is None:
+            return False
+        for path in self.state_dir.glob("*.json"):
+            try:
+                saved = json.loads(path.read_text(encoding="utf-8"))
+                if "report" not in saved or saved["report"]["job_id"] != job_id:
+                    continue  # a verdict record, another job's report, or another kind of file
+                intact = verify_document(saved, saved["signature"], self.address)
+                if not intact or saved["report"]["verdict"] == "PASS":
+                    return True
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                log.warning("ignoring unreadable verifier state file %s: %s", path.name, exc)
+        return False
+
+    def _one_verdict_refusal(self, inputs: dict) -> str | None:
+        """Why this verifier must not sign the proposed verdict, or None. Called before signing, with the verdict's job and kind."""
+        job_id, passed = inputs.get("job_id"), inputs.get("passed")
+        checkpoint = inputs.get("final_checkpoint_hash") if passed is True else inputs.get("failure_checkpoint_hash")
+        try:
+            earlier = self._verdict_signed_before(job_id)
+        except ValueError as exc:
+            return str(exc)
+        if earlier is not None and earlier != (passed, checkpoint):
+            return "it already signed a different final verdict for this job"
+        if passed is False and (any(job == job_id for job, _ in self.signed_pass) or self._saved_pass_for_job(job_id)):
+            return "it holds a final PASS report for this job, so it will not sign a refund"
+        return None
+
+    def _remember_verdict(self, inputs: dict) -> None:
+        job_id, passed = inputs["job_id"], inputs["passed"]
+        checkpoint = inputs["final_checkpoint_hash"] if passed is True else inputs["failure_checkpoint_hash"]
+        self.signed_verdicts[job_id] = (passed, checkpoint)
+        path = self._verdict_record_path(job_id)
+        if path is None:
+            return
+        record = {"kind": "ekido.verifier.verdict.v1", "job_id": job_id, "passed": passed, "checkpoint": checkpoint, "signer": self.address.lower()}
+        record["signature"] = sign_document(record, self.key)[1]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(prefix=".verdict-", suffix=".tmp", dir=path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as output:
+                json.dump(record, output)
+                output.flush()
+                os.fsync(output.fileno())
+            os.replace(temporary, path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
 
     def _call(self, method: str, path: str, body=None, timeout: float = 120):
         data = json.dumps(body).encode() if body is not None else None
@@ -240,8 +327,14 @@ class Verifier:
             if context is None:
                 log.warning("refusing verdict: no locally observed final evaluation context")
                 return None
+            refusal = self._one_verdict_refusal(inputs)
+            if refusal:
+                log.warning("refusing verdict for job %s: %s", inputs.get("job_id"), refusal)
+                return None
             try:
-                return sign_checked_verdict(inputs, *context, rpc_url=self.rpc_url, chain_id=self.chain_id, escrow_address=self.escrow_address, key=self.key, own_final_reports=self.final_reports)
+                signature = sign_checked_verdict(inputs, *context, rpc_url=self.rpc_url, chain_id=self.chain_id, escrow_address=self.escrow_address, key=self.key, own_final_reports=self.final_reports)
+                self._remember_verdict(inputs)  # only after the verdict was checked and signed
+                return signature
             except (ValueError, OSError) as exc:
                 log.warning("refusing unchecked verdict: %s", exc)
                 return None
