@@ -224,6 +224,12 @@ def evaluate_checkpoint(
     except CheckpointError as exc:
         return _failed_report(job_id, "0" * 64, reference_hash, policy, policy_hash, is_final, device, [exc.code])
     checkpoint_hash = manifest_hash(manifest)
+    if is_final and manifest.get("logical_step") != spec.get("total_logical_steps"):
+        # Only the checkpoint at the job's last step can end a job. `is_final` comes from the coordinator's task, and a refund is signed from
+        # final FAIL reports that name a checkpoint hash and carry no manifest, so without this an early checkpoint could be judged "final",
+        # miss the absolute floor, and be taken as proof that a job failed whose training went on to pass. This report has no quality
+        # reason, so it can never be refund evidence (payout_check.check_failed_evidence).
+        return _failed_report(job_id, checkpoint_hash, reference_hash, policy, policy_hash, True, device, ["NOT_FINAL_STEP"])
 
     signature_valid = True
     if expected_signer is not None:
