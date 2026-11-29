@@ -13,7 +13,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-FILTER_NAMES = ('clean_rejected', 'answer_annotations_removed', 'trailing_label_rows_dropped',
+FILTER_NAMES = ('clean_rejected', 'answer_annotations_removed', 'trailing_label_rows_dropped', 'trailing_labels_trimmed',
                 'classification_text_rows_dropped', 'invoice_target_mismatch_rows_dropped',
                 'faq_answer_echo_rows_dropped', 'faq_prompt_marker_rows_dropped',
                 'generation_duplicate_rows_dropped', 'duplicate_or_held_out_rows_dropped')
