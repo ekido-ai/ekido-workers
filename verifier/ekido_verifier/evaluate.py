@@ -40,6 +40,7 @@ class EvalSet:
     prompts: tuple[str, ...] = ()
     references: tuple[str, ...] = ()
     max_prompt_tokens: int = 0
+    scoring: int | None = None  # the recipe's scoring version the policy names (set by evaluate_checkpoint); None only outside a job
 
 
 @dataclass(frozen=True)
@@ -136,8 +137,8 @@ def _predict_text(model: torch.nn.Module, eval_set: EvalSet, device: str) -> Eva
 
     r = recipe(eval_set.recipe_id)
     answers = generate_answers(model, model.ekido_tokenizer, eval_set.prompts, max_new_tokens=r.max_answer_tokens, max_prompt_tokens=eval_set.max_prompt_tokens, device=device)
-    passed = np.array([passes(r.recipe_id, a, ref) for a, ref in zip(answers, eval_set.references)], dtype=bool)
-    mean = score(r.recipe_id, answers, list(eval_set.references))
+    passed = np.array([passes(r.recipe_id, a, ref, eval_set.scoring) for a, ref in zip(answers, eval_set.references)], dtype=bool)
+    mean = score(r.recipe_id, answers, list(eval_set.references), eval_set.scoring)
     return Evaluation(correct=passed, predictions=np.array(answers, dtype=object), loss=1.0 - mean, score=mean)
 
 
@@ -197,6 +198,14 @@ def evaluate_checkpoint(
     policy_hash = document_hash(policy)
     if policy["eval_set_hash"] != eval_set.hash:
         raise ValueError("this evaluation set isn't the one fixed in the policy, so results wouldn't be comparable")
+    if eval_set.recipe_id is not None:
+        # Judge by the rule the policy names, not by whatever this core calls newest. A core that does not know the policy's rule raises
+        # here, so the verifier refuses the job instead of signing a report made by another rule (ekido-core#150).
+        from dataclasses import replace
+
+        from ekido_core.recipes import scoring_for_policy
+
+        eval_set = replace(eval_set, scoring=scoring_for_policy(eval_set.recipe_id, policy["eval_version_hash"]))
 
     baseline_key = base_cache_key(job_id, spec, eval_set.hash)
     if reference_dir is None:

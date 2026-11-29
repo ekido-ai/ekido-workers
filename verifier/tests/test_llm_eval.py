@@ -8,6 +8,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from ekido_core.canonical import document_hash
+from ekido_core.recipes import eval_version_document
+
 HAVE_ML = all(importlib.util.find_spec(name) for name in ("torch", "transformers", "peft"))
 if HAVE_ML:
     import torch
@@ -77,7 +80,7 @@ class LlmEndToEnd(unittest.TestCase):
 
     def policy(self, **overrides):
         policy = {"schema_version": 1, "metric": "accuracy", "min_absolute": 0.0, "non_inferiority_margin": 0.05, "confidence": 0.95,
-                  "bootstrap_resamples": 500, "eval_set_hash": self.eval_set.hash, "eval_version_hash": "e" * 64}
+                  "bootstrap_resamples": 500, "eval_set_hash": self.eval_set.hash, "eval_version_hash": document_hash(eval_version_document('review-sentiment'))}
         policy.update(overrides)
         return policy
 
