@@ -39,9 +39,14 @@ def generation_prompt(recipe_id: str, seed_row: dict) -> str:
             f"Required JSON: {seed_row[target]}\n"
             f"Example invoice: {seed_row[source]}\nNew invoice:"
         )
+    label_rule = (
+        f"Write only the {r.input_name} itself. Do not write the {r.answer_name}, "
+        f"a label or an explanation in it.\n" if r.labels else ""
+    )
     return (
         f"{r.instruction}\n"
         f"Write one new {r.input_name} for which the correct {r.answer_name} is: {seed_row[target]}\n"
+        f"{label_rule}"
         f"Example {r.input_name}: {seed_row[source]}\n"
         f"New {r.input_name}:"
     )
@@ -82,6 +87,26 @@ def _trailing_label(candidate: str, labels: tuple[str, ...]) -> bool:
     # extra guard to title case to avoid dropping ordinary lowercase mentions.
     title_choices = '|'.join(re.escape(label.title()) for label in labels)
     return bool(re.search(r'\s+(?:' + title_choices + r')\s*[.!?।॥]*\s*$', candidate))
+
+
+def _strip_trailing_label(candidate: str, labels: tuple[str, ...]) -> str:
+    """Remove a trailing standalone label instead of dropping the whole row.
+
+    Mirrors the two patterns _trailing_label detects. The row's target comes
+    from the seed anyway, so the teacher restating it at the end carries no
+    information; what must not survive is the label inside the student's input.
+    Only call this when _trailing_label(candidate, labels) is true.
+    """
+    if not labels:
+        return candidate
+    choices = '|'.join(re.escape(label) for label in labels)
+    stripped = re.sub(r'(^|[.!?।॥])\s+(?:' + choices + r')\s*[.!?।॥]*\s*$',
+                      r'\1', candidate, flags=re.IGNORECASE)
+    if stripped != candidate:
+        return stripped.strip()
+    title_choices = '|'.join(re.escape(label.title()) for label in labels)
+    stripped = re.sub(r'\s+(?:' + title_choices + r')\s*[.!?।॥]*\s*$', '', candidate)
+    return stripped.strip()
 
 
 def _residual_classification_text(candidate: str, labels: tuple[str, ...]) -> bool:
@@ -147,9 +172,17 @@ def generate_rows(teacher_model, teacher_tokenizer, recipe_id: str, seed_rows: l
                         filter_counts['clean_rejected'] = filter_counts.get('clean_rejected', 0) + 1
                     continue
                 if _trailing_label(candidate, r.labels):
-                    if filter_counts is not None:
-                        filter_counts['trailing_label_rows_dropped'] = filter_counts.get('trailing_label_rows_dropped', 0) + 1
-                    continue
+                    trimmed = _strip_trailing_label(candidate, r.labels)
+                    if (len(trimmed) >= 3
+                            and trimmed.casefold() != seed_row[source].strip().casefold()
+                            and not _trailing_label(trimmed, r.labels)):
+                        if filter_counts is not None:
+                            filter_counts['trailing_labels_trimmed'] = filter_counts.get('trailing_labels_trimmed', 0) + 1
+                        candidate = trimmed
+                    else:
+                        if filter_counts is not None:
+                            filter_counts['trailing_label_rows_dropped'] = filter_counts.get('trailing_label_rows_dropped', 0) + 1
+                        continue
                 if _residual_classification_text(candidate, r.labels):
                     if filter_counts is not None:
                         filter_counts['classification_text_rows_dropped'] = filter_counts.get('classification_text_rows_dropped', 0) + 1
@@ -225,7 +258,8 @@ def run_distillation(recipe_id: str, seed_rows: list[dict], test_rows: list[dict
                                    load_in_4bit=teacher_4bit)
 
     torch.manual_seed(generation_seed)
-    filter_counts = {'trailing_label_rows_dropped': 0, 'answer_annotations_removed': 0,
+    filter_counts = {'trailing_label_rows_dropped': 0, 'trailing_labels_trimmed': 0,
+                     'answer_annotations_removed': 0,
                      'classification_text_rows_dropped': 0, 'invoice_target_mismatch_rows_dropped': 0,
                      'faq_answer_echo_rows_dropped': 0, 'faq_prompt_marker_rows_dropped': 0}
     generated = generate_rows(teacher_model, teacher_tokenizer, recipe_id, seed_rows,
