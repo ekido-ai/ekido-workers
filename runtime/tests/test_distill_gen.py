@@ -126,7 +126,8 @@ class SeedGeneration(unittest.TestCase):
         report = self.run_job(seed_rows=[{'text': 'seed one', 'label': 'complaint'}], teacher_model=model,
                               teacher_tokenizer=Tokenizer(), generate=None)
         self.assertEqual(report['generated_rows'], 1)
-        self.assertEqual(report['filter_counts']['trailing_label_rows_dropped'], 1)
+        self.assertEqual(report['filter_counts']['trailing_label_rows_dropped'], 0)
+        self.assertEqual(report['filter_counts']['trailing_labels_trimmed'], 1)
 
     @unittest.skipUnless(importlib.util.find_spec('torch'), 'torch is required for the actual teacher filter')
     def test_teacher_filter_counts_empty_and_duplicate_candidates(self):

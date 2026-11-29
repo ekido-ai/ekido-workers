@@ -129,7 +129,8 @@ class DistillLeakageTest(unittest.TestCase):
         generated = distill.generate_rows(model, Tokenizer(), 'ticket-sorter-hinglish',
                                           [{'text': 'seed ticket', 'label': 'complaint'}],
                                           per_seed=1, attempts=3, device='cpu', filter_counts=counts)
-        self.assertEqual(generated, [{'text': 'My parcel is delayed', 'label': 'complaint'}])
-        self.assertEqual(counts['trailing_label_rows_dropped'], 1)
-        self.assertEqual(counts['classification_text_rows_dropped'], 1)
+        self.assertEqual(generated, [{'text': 'The parcel was late.', 'label': 'complaint'}])
+        self.assertEqual(counts['trailing_label_rows_dropped'], 0)
+        self.assertEqual(counts['trailing_labels_trimmed'], 1)
+        self.assertEqual(counts.get('classification_text_rows_dropped', 0), 0)
 
