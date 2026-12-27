@@ -390,36 +390,49 @@ class Agent:
             task.cancel()
         await asyncio.to_thread(runner.kill)
 
+    async def _renew_lease(self, runner: Runner, job_id: str, token: int) -> None:
+        while self.runner is runner and self.job_id == job_id and self.fencing_token == token:
+            if runner.poll() is not None:
+                return
+            try:
+                runner.renew_lease()
+            except OSError as exc:  # Windows can hold the file for a moment; the next turn tries again.
+                log.warning("couldn't renew the run's lease: %s", exc)
+            await asyncio.sleep(LEASE_RENEW_SECONDS)
+
     async def follow_run(self, runner: Runner, job_id: str, token: int) -> None:
+        # Renewed on its own: an upload can take longer than the runtime's lease timeout.
+        lease = asyncio.create_task(self._renew_lease(runner, job_id, token))
+        try:
+            stored = await self._follow_events(runner, job_id, token)
+        finally:
+            lease.cancel()
+        if not stored:
+            await self.abandon_run(runner, job_id, token)
+
+    async def _follow_events(self, runner: Runner, job_id: str, token: int) -> bool:
         tailer = EventTailer(runner.workdir / "events.jsonl")
-        last_lease = 0.0
         exit_reported = False
         while True:
-            now = time.monotonic()
-            if now - last_lease >= LEASE_RENEW_SECONDS:
-                runner.renew_lease()
-                last_lease = now
             for event in tailer.read_new():
                 if event["kind"] == "run.exited":
                     exit_reported = True
                 if not await self.forward(runner, event, job_id, token):
-                    await self.abandon_run(runner, job_id, token)
-                    return
+                    return False
             code = runner.poll()
             if code is not None:
                 for event in tailer.read_new():
                     if event["kind"] == "run.exited":
                         exit_reported = True
                     if not await self.forward(runner, event, job_id, token):
-                        await self.abandon_run(runner, job_id, token)
-                        return
+                        return False
                 if not exit_reported:
                     # Killed from outside, so it couldn't say why. This is what a real crash looks like.
                     await self.send("run.exited", {"reason": "PROCESS_EXIT", "code": code, "injected": self.injected_exit}, job_id=job_id, fencing_token=token)
                 if self.runner is runner:
                     self.runner, self.run_task, self.job_id, self.fencing_token = None, None, None, None
                     self.forget_job_key()
-                return
+                return True
             await asyncio.sleep(TAIL_POLL_SECONDS)
 
     async def abandon_run(self, runner: Runner, job_id: str, token: int) -> None:

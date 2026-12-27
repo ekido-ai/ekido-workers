@@ -1,6 +1,8 @@
 """Standard library only, so these run anywhere."""
 
+import asyncio
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -144,6 +146,98 @@ class Tailer(unittest.TestCase):
         self.append(b'not json\n[1,2]\n{"no":"kind"}\n{"kind":"ok"}\n')
         self.assertEqual([e["kind"] for e in tailer.read_new()], ["ok"])
         self.assertEqual(tailer.malformed, 3)
+
+
+class RunLease(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch("ekido_agent.agent.LEASE_RENEW_SECONDS", 0.01))
+        self.agent = Agent(AgentConfig("ws://coordinator", "provider", "0x" + "11" * 32, "0x" + "22" * 32, root))
+        self.agent.ws = object()
+        self.agent.job_id, self.agent.fencing_token = "job", 1
+        self.runner = self.agent.runner = Mock(workdir=root)
+        self.runner.poll.return_value = None
+        (root / "events.jsonl").write_text('{"kind":"checkpoint.ready"}\n')
+        started = asyncio.Event()
+        self.renewed = asyncio.Event()
+        self.runner.renew_lease.side_effect = self.renewed.set
+
+        async def upload(*args):
+            started.set()
+            await asyncio.Event().wait()
+
+        self.agent.upload_checkpoint = upload
+        self.task = self.agent.run_task = asyncio.create_task(self.agent.follow_run(self.runner, "job", 1))
+        self.addAsyncCleanup(self.cancel_run)
+        await asyncio.wait_for(started.wait(), 1)
+        self.renewed.clear()
+        await asyncio.wait_for(self.renewed.wait(), 1)
+
+    async def cancel_run(self):
+        self.task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await self.task
+
+    async def assert_lapsed(self):
+        self.renewed.clear()
+        await asyncio.sleep(0.05)
+        self.assertFalse(self.renewed.is_set())
+
+    async def test_slow_upload_keeps_renewing(self):
+        self.renewed.clear()
+        await asyncio.wait_for(self.renewed.wait(), 1)
+        self.assertFalse(self.task.done())
+
+    async def test_stop_during_upload(self):
+        await self.agent.stop_run(1, "cancelled")
+        await self.assert_lapsed()
+        self.assertTrue(self.task.cancelled())
+
+    async def test_follow_cancelled_with_assignment_still_set(self):
+        await self.cancel_run()
+        await self.assert_lapsed()
+
+    async def test_a_short_disconnect_does_not_stop_the_run(self):
+        self.agent.ws = None
+        self.renewed.clear()
+        await asyncio.wait_for(self.renewed.wait(), 1)
+
+    async def test_one_failed_renewal_is_tried_again(self):
+        failed = asyncio.Event()
+
+        def fail_once():
+            self.runner.renew_lease.side_effect = self.renewed.set
+            failed.set()
+            raise PermissionError("in use")
+
+        self.runner.renew_lease.side_effect = fail_once
+        await asyncio.wait_for(failed.wait(), 1)
+        self.renewed.clear()
+        await asyncio.wait_for(self.renewed.wait(), 1)
+
+    async def test_fenced_during_upload(self):
+        self.agent.fencing_token = 2
+        await self.assert_lapsed()
+
+    async def test_exit_during_upload(self):
+        self.runner.poll.return_value = 0
+        await self.assert_lapsed()
+
+
+class ProviderKit(unittest.TestCase):
+    def test_setup_uses_pinned_language_model(self):
+        from ekido_core.job_spec import LLM_BASES, MODEL_REVISIONS
+
+        kit = Path(__file__).resolve().parents[2] / "provider-kit"
+        base = LLM_BASES[0]
+        for script in ("setup.sh", "setup.ps1"):
+            with self.subTest(script=script), patch.object(sys, "path", sys.path.copy()):
+                code = (kit / script).read_text().split('-c "\n')[1].split('"')[0]
+                transformers = Mock()
+                with patch.dict(sys.modules, transformers=transformers):
+                    exec(code, {})
+                for loader in (transformers.AutoTokenizer, transformers.AutoModelForCausalLM):
+                    loader.from_pretrained.assert_called_once_with(base, revision=MODEL_REVISIONS[base])
 
 
 class Sending(unittest.IsolatedAsyncioTestCase):
