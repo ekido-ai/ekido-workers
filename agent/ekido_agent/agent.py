@@ -37,7 +37,7 @@ from ekido_core.transfer import download_blob, upload_blob
 from .spawner import CONTAINER_WORKDIR, DockerOptions, Runner, probe_command, reap_orphans
 from .tailer import EventTailer
 from .telemetry import read_gpus
-from .workdir import run_directory
+from .workdir import clear_leftovers, clear_run_directory, run_directory
 
 log = logging.getLogger("gpuchain.agent")
 
@@ -47,6 +47,8 @@ TELEMETRY_SECONDS = 2.0
 PROBE_TIMEOUT_SECONDS = 170.0
 PARTITION_SECONDS = 25.0
 UPLOAD_ATTEMPTS = 3
+CLEAR_ATTEMPTS = 10
+SWEEP_SECONDS = 3600
 RETRY_SECONDS = 0.5  # between tries while the coordinator is away
 KEY_WAIT_SECONDS = 30.0  # how long a resume from an encrypted checkpoint waits for the job key
 
@@ -102,6 +104,8 @@ class Agent:
         self._pending_key: tuple[str, int, jobkeys.JobKey] | None = None  # (job_id, fencing_token, our one-off keypair)
         self._job_key: tuple[str, int, jobkeys.JobKey] | None = None  # (job_id, fencing_token, the job's key)
         self._start_task: asyncio.Task | None = None  # a start that is waiting for the job key
+        self._clearing: set[asyncio.Task] = set()  # finished runs whose files are being deleted
+        self._starting: Path | None = None  # the folder of a run that is still fetching its files
 
     @property
     def http_base(self) -> str:
@@ -163,7 +167,32 @@ class Agent:
 
     # ------------------------------------------------------------ main loop
 
+    def clear_files(self, workdir: Path, runner: Runner | None = None) -> None:
+        """The run is over, so the customer's rows and the model leave this device. In the background: a killed process, or an upload
+        that was under way, can hold a file for a moment."""
+        async def clear() -> None:
+            for _ in range(CLEAR_ATTEMPTS):
+                if (runner is None or runner.poll() is not None) and await asyncio.to_thread(clear_run_directory, workdir):
+                    return
+                await asyncio.sleep(1)
+            log.warning("some files of a finished run are still there; the hourly look tries again")
+
+        task = asyncio.create_task(clear())
+        self._clearing.add(task)
+        task.add_done_callback(self._clearing.discard)
+
+    async def sweep_leftovers(self) -> None:
+        while True:
+            try:
+                cleared = await asyncio.to_thread(clear_leftovers, self.config.workdir, keep=self._starting)
+                if cleared:
+                    log.info("deleted the files of %s earlier runs", cleared)
+            except OSError as exc:
+                log.warning("could not look for the files of earlier runs: %s", type(exc).__name__)
+            await asyncio.sleep(SWEEP_SECONDS)
+
     async def run_forever(self) -> None:
+        self._sweeping = asyncio.create_task(self.sweep_leftovers())
         if self.config.mode == "docker":
             orphans = await asyncio.to_thread(reap_orphans)
             if orphans:
@@ -353,6 +382,7 @@ class Agent:
             await self.send("run.exited", {"reason": "START_FAILED", "detail": str(exc)[:300]}, job_id=job_id, fencing_token=token)
             return
 
+        self._starting = workdir
         await self.request_job_key(job_id, token)
         run_config = dict(config)
         manifest = run_config.pop("resume_manifest", None)
@@ -369,6 +399,7 @@ class Agent:
                     key = await self.wait_for_job_key(job_id, token)
                     if key is None:
                         await self.send("run.exited", {"reason": "START_FAILED", "detail": "the job key did not arrive, so the encrypted checkpoint cannot be read"}, job_id=job_id, fencing_token=token)
+                        self.clear_files(workdir)
                         return
                     identity = key.identity
                 await asyncio.to_thread(self._prepare_resume, workdir, manifest, identity)
@@ -384,8 +415,17 @@ class Agent:
             env = {"PYTHONPATH": os.pathsep.join(sys.path)} if self.config.mode == "process" else None
             await asyncio.to_thread(self.runner.start, run_config, extra_env=env)
         except (OSError, urllib.error.URLError, ValueError, CheckpointError) as exc:  # CheckpointError is a ValueError; named for clarity
+            if self.runner is not None and self.runner.workdir == workdir:  # made, but its process never started
+                self.runner, self.job_id, self.fencing_token = None, None, None
+            self.clear_files(workdir)
             await self.send("run.exited", {"reason": "START_FAILED", "detail": str(exc)[:300]}, job_id=job_id, fencing_token=token)
             return
+        except asyncio.CancelledError:  # stopped while it was still fetching
+            self.clear_files(workdir)
+            raise
+        finally:
+            if self._starting == workdir:
+                self._starting = None
         self.run_task = asyncio.create_task(self.follow_run(self.runner, job_id, token))
 
     async def stop_run(self, fencing_token: int | None, reason: str | None) -> None:
@@ -403,6 +443,7 @@ class Agent:
         if task is not None:
             task.cancel()
         await asyncio.to_thread(runner.kill)
+        self.clear_files(runner.workdir, runner)
 
     async def _renew_lease(self, runner: Runner, job_id: str, token: int) -> None:
         while self.runner is runner and self.job_id == job_id and self.fencing_token == token:
@@ -423,6 +464,7 @@ class Agent:
             lease.cancel()
         if not stored:
             await self.abandon_run(runner, job_id, token)
+        self.clear_files(runner.workdir, runner)
 
     async def _follow_events(self, runner: Runner, job_id: str, token: int) -> bool:
         tailer = EventTailer(runner.workdir / "events.jsonl")
