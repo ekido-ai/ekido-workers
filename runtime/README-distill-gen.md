@@ -30,7 +30,7 @@ report; consumers must require a successful completion and verify its hash
 against the report. Retrying the same completed checkpoint repairs that case.
 
 This helper is not yet wired into the agent, checkpoint transport, Coordinator
-or staging, and is not the published `distill-gen/v1` network contract. Those
+or the live network, and is not the published `distill-gen/v1` network contract. Those
 parts depend on the contract and must be verified separately, including real T4
 kill/resume, model provenance, settlement and customer isolation. See
-`docs/distill-gen-risks.md` for the initial failure analysis.
+`../docs/distill-gen-risks.md` for the initial failure analysis.

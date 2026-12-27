@@ -95,7 +95,7 @@ The probe runs as its own process, so a failed attempt can't leave GPU memory st
 | `ekido_runtime/trainer.py` | `run_logical_step`, gradient accumulation, AdamW setup, the canary loss used to check a restore |
 | `ekido_runtime/run.py` | One training attempt: restore, train, checkpoint, report events |
 | `ekido_runtime/probe.py` | Runs a candidate config for a few steps and measures memory and speed |
-| `ekido_runtime/workloads.py` | The workload allowlist: `synthetic-linear/v1`, `distilbert-lora-agnews/v1`, `custom-python/v1` |
+| `ekido_runtime/workloads.py` | The workload allowlist: `synthetic-linear/v1`, `distilbert-lora-agnews/v1`, `llm-lora/v1`, `custom-python/v1` |
 | `ekido_runtime/custom.py` | Loader for client code, which refuses to run outside the provider's Docker sandbox |
 | `ekido_runtime/synthetic.py` | A small classifier and dataset that need no GPU and no downloads |
 | `tests/test_runtime.py` | Gradient invariance, step counting, save and resume, malicious checkpoints, precision modes |
@@ -106,7 +106,7 @@ The probe runs as its own process, so a failed attempt can't leave GPU memory st
 
 The `train`, `distill` and `export` modules can also be run as standalone commands for
 local experiments. They do not yet connect distillation or export to the provider agent
-or the staging inference service. Training needs a validated job spec and a JSONL dataset
+or the live inference service. Training needs a validated job spec and a JSONL dataset
 containing the train and test splits; the dataset hash and counts must match the spec.
 
 ```bash
@@ -122,13 +122,13 @@ directory; test inputs are excluded from generated training rows.
 
 ## Tests
 
-They run on CPU and need `torch`, `safetensors` and `numpy`. From this folder:
+They run on CPU and need `torch`, `safetensors`, `numpy`, and `ekido-core` installed (matching `.github/workflows/ci.yml`). From this folder:
 
 ```bash
-PYTHONPATH=.:../../packages/ekido_core python -m unittest discover -s tests
+PYTHONPATH=. python -m unittest discover -s tests
 ```
 
-On Windows PowerShell, set `$env:PYTHONPATH = ".;..\..\packages\ekido_core"` first.
+On Windows PowerShell, set `$env:PYTHONPATH = "."` first. (If using a local checkout of `ekido-core`, add its `packages/ekido_core` directory to `PYTHONPATH`.)
 
 What they check:
 

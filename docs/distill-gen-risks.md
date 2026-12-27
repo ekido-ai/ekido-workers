@@ -20,4 +20,4 @@ work prepares an isolated seed-at-a-time runner and does not claim integration.
    identify the inputs and output bytes without exposing customer seed content.
 
 The reviewer should add another failure mode during review. Tests should exercise
-these cases before any staging integration is claimed.
+these cases before any integration with the live network is claimed (the staging server was retired on 27 December 2026).

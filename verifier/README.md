@@ -38,13 +38,13 @@ The saved final report is also sent again when the coordinator repeats the same 
 
 ## Tests
 
-They run on CPU and need `torch`, `safetensors`, `numpy` and `eth-account`. From this folder:
+They run on CPU and need `torch`, `safetensors`, `numpy`, `eth-account`, and `ekido-core` installed (matching `.github/workflows/ci.yml`). From this folder:
 
 ```bash
-PYTHONPATH=.:../../packages/ekido_core:../../workers/runtime python -m unittest discover -s tests
+PYTHONPATH=.:../runtime python -m unittest discover -s tests
 ```
 
-On Windows PowerShell, set `$env:PYTHONPATH = ".;..\..\packages\ekido_core;..\..\workers\runtime"` first.
+On Windows PowerShell, set `$env:PYTHONPATH = ".;..\runtime"` first. (If using a local checkout of `ekido-core`, add its `packages/ekido_core` directory to `PYTHONPATH`.)
 
 ## Checking generated rows (distillation, ticket #141)
 
