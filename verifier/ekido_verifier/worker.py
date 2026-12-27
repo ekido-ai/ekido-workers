@@ -33,6 +33,7 @@ from ekido_core.signing import sign_document, sign_verdict, verify_document
 
 from .evaluate import base_cache_key, evaluate_checkpoint, load_eval_set, sign_report
 from .secure_verdict import sign_checked_verdict
+from .trusted_chain import ChainReadError
 
 log = logging.getLogger("gpuchain.verifier")
 PROGRESS_INTERVAL_SECONDS = 5.0
@@ -206,18 +207,18 @@ class Verifier:
                 log.warning("ignoring unreadable verifier state file %s: %s", path.name, exc)
         return False
 
-    def _one_verdict_refusal(self, inputs: dict) -> str | None:
+    def _one_verdict_refusal(self, inputs: dict) -> tuple[str, str] | None:
         """Why this verifier must not sign the proposed verdict, or None. Called before signing, with the verdict's job and kind."""
         job_id, passed = inputs.get("job_id"), inputs.get("passed")
         checkpoint = inputs.get("final_checkpoint_hash") if passed is True else inputs.get("failure_checkpoint_hash")
         try:
             earlier = self._verdict_signed_before(job_id)
         except ValueError as exc:
-            return str(exc)
+            return "OTHER", str(exc)
         if earlier is not None and earlier != (passed, checkpoint):
-            return "it already signed a different final verdict for this job"
+            return "SECOND_VERDICT", "it already signed a different final verdict for this job"
         if passed is False and (any(job == job_id for job, _ in self.signed_pass) or self._saved_pass_for_job(job_id)):
-            return "it holds a final PASS report for this job, so it will not sign a refund"
+            return "INPUTS_MISMATCH", "it holds a final PASS report for this job, so it will not sign a refund"
         return None
 
     def _remember_verdict(self, inputs: dict) -> None:
@@ -344,7 +345,29 @@ class Verifier:
 
         return on_progress, finish
 
+    def _refused(self, job_id: str, kind: str, code: str) -> None:
+        """Diagnostics must never affect a decision or the session."""
+        if not self.token or not job_id:
+            return
+        try:
+            self._call("POST", "/verifier/refusals", {"job_id": job_id, "kind": kind, "code": code}, timeout=2)
+        except Exception:
+            pass
+
     def handle(self, task: dict) -> dict:
+        try:
+            return self._evaluate(task)
+        except Exception as exc:
+            if isinstance(exc, jobkeys.JobKeyError) or (isinstance(exc, urllib.error.HTTPError) and exc.url == self.base + "/verifier/tasks/job-key"):
+                code = "KEY_REFUSED"
+            elif isinstance(exc, (ValueError, KeyError, TypeError, AttributeError)):
+                code = "INVALID_TASK"
+            else:
+                code = "OTHER"
+            self._refused(task.get("job_id"), "evaluation", code)
+            raise
+
+    def _evaluate(self, task: dict) -> dict:
         earlier = self._earlier_final_report(task)
         if earlier is not None:
             log.info("job %s: final check already done, sending the signed %s again", task["job_id"], earlier["verdict"])
@@ -387,6 +410,7 @@ class Verifier:
         if not self.unsafe_local_demo:
             if not (self.rpc_url and self.chain_id and self.escrow_address):
                 log.warning("refusing verdict: verifier has no trusted chain configuration")
+                self._refused(inputs.get("job_id"), "verdict", "NO_CHAIN_CONFIG")
                 return None
             report_key = (inputs.get("job_id"), inputs.get("final_checkpoint_hash") if inputs.get("passed") is True else inputs.get("failure_checkpoint_hash"))
             if report_key not in self.final_context:
@@ -394,10 +418,13 @@ class Verifier:
             context = self.final_context.get(report_key)
             if context is None:
                 log.warning("refusing verdict: no locally observed final evaluation context")
+                self._refused(inputs.get("job_id"), "verdict", "NO_LOCAL_REPORT")
                 return None
             refusal = self._one_verdict_refusal(inputs)
             if refusal:
-                log.warning("refusing verdict for job %s: %s", inputs.get("job_id"), refusal)
+                code, reason = refusal
+                log.warning("refusing verdict for job %s: %s", inputs.get("job_id"), reason)
+                self._refused(inputs.get("job_id"), "verdict", code)
                 return None
             try:
                 signature = sign_checked_verdict(inputs, *context, rpc_url=self.rpc_url, chain_id=self.chain_id, escrow_address=self.escrow_address, key=self.key, own_final_reports=self.final_reports)
@@ -405,13 +432,16 @@ class Verifier:
                 return signature
             except (ValueError, OSError) as exc:
                 log.warning("refusing unchecked verdict: %s", exc)
+                self._refused(inputs.get("job_id"), "verdict", "OTHER" if isinstance(exc, (OSError, ChainReadError)) else "INPUTS_MISMATCH")
                 return None
         if inputs.get("chain_id") != 31337:
             log.warning("refusing unsafe demo verdict outside chain 31337")
+            self._refused(inputs.get("job_id"), "verdict", "INPUTS_MISMATCH")
             return None
         refusal = check_verdict_inputs(inputs, self.address, self.signed_pass)
         if refusal:
             log.warning("refusing to sign the verdict for job %s: %s", inputs.get("job_id"), refusal)
+            self._refused(inputs.get("job_id"), "verdict", "INPUTS_MISMATCH")
             return None
         verdict = verdict_from_inputs(inputs)
         return sign_verdict(verdict, inputs["chain_id"], inputs["contract"], self.key)
@@ -424,7 +454,11 @@ class Verifier:
                     log.info("verifier %s connected", self.address)
                 verdict_task = self._call("POST", "/verifier/verdicts/claim", {"address": self.address})
                 if verdict_task:
-                    signature = self.sign_verdict_task(verdict_task)
+                    try:
+                        signature = self.sign_verdict_task(verdict_task)
+                    except (ValueError, KeyError, TypeError, AttributeError):
+                        self._refused(verdict_task.get("job_id"), "verdict", "INVALID_TASK")
+                        raise
                     if signature:
                         self._call("POST", "/verifier/verdicts", {"job_id": verdict_task["job_id"], "signature": signature})
                     continue
@@ -440,7 +474,7 @@ class Verifier:
             except (urllib.error.URLError, OSError) as exc:
                 log.warning("coordinator unreachable: %s", exc)
                 time.sleep(self.poll_seconds * 3)
-            except ValueError as exc:
+            except (ValueError, KeyError, TypeError, AttributeError, jobkeys.JobKeyError) as exc:
                 # Invalid evidence must not crash the verifier or count as an approval.
                 log.warning("refusing invalid verifier task: %s", exc)
                 time.sleep(self.poll_seconds * 3)

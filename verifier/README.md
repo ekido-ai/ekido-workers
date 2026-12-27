@@ -34,7 +34,9 @@ An independent process that judges checkpoints and signs payouts. It runs apart 
 
 Set a private state folder (`--state-dir` or `VERIFIER_STATE_DIR`), keep it across restarts and back it up with the signing key. It holds the saved final reports and the record of the verdict signed for each job; the rules "one final verdict per job" and "no refund for a job this verifier passed" survive a restart only because of it. Without it both rules live in memory and are forgotten on restart: acceptable for the local demo only.
 
-The saved final report is also sent again when the coordinator repeats the same final check (same job, checkpoint, reference, spec and policy), for example after its wait ran out while this verifier was still computing. Nothing is computed twice.
+The saved final report is also sent again when the coordinator repeats the same final check (same job, checkpoint, reference, spec and policy), for example after its wait ran out while this verifier was still computing. The coordinator initially waits 30 minutes. It keeps waiting while signed reports and verifiers whose completed count rose in the last 10 minutes can still reach quorum, up to two hours by default.
+
+When a verifier cannot evaluate a task or refuses a verdict, it sends only the job ID, kind and a fixed reason code to `POST /verifier/refusals`. This is best effort. It never casts a vote.
 
 ## Tests
 
