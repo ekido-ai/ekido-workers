@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -268,6 +269,102 @@ class Sending(unittest.IsolatedAsyncioTestCase):
         agent.ws = ClosedSocket()
         with self.assertLogs("gpuchain.agent", "WARNING"):
             await agent.send("run.progress", {"step": 1})
+
+
+class CoordinatorRestarts(unittest.IsolatedAsyncioTestCase):
+    """The coordinator restarts on every deploy. A run must not be stopped by that, and its end must not go unreported."""
+
+    async def asyncSetUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch("ekido_agent.agent.RETRY_SECONDS", 0.01))
+        self.agent = Agent(AgentConfig("ws://coordinator", "provider", "0x" + "11" * 32, "0x" + "22" * 32, self.root))
+        self.sent = []
+
+        class Socket:
+            async def send(_, raw):
+                self.sent.append(json.loads(raw))
+
+        self.socket = Socket()
+        (self.root / "weights").write_bytes(b"x")
+        self.event = {"path": str(self.root), "step": 5, "manifest": {"files": {"weights": {"sha256": "a" * 64, "bytes": 1}}}}
+        self.slept = []
+
+    def reconnect(self):
+        self.agent.ws, self.agent.upload_token = self.socket, "new"
+
+    async def upload(self, outcomes):
+        """Uploads one checkpoint. Each outcome is None (stored), or a function that returns the error to raise."""
+        def attempt(path, digest):
+            outcome = outcomes.pop(0)
+            if outcome is not None:
+                raise outcome()
+
+        self.agent._upload = attempt
+        with patch("ekido_agent.agent.asyncio.sleep", side_effect=self.note_sleep):
+            return await asyncio.wait_for(self.agent.upload_checkpoint(Mock(workdir=self.root), self.event, "job", 1), 5)
+
+    real_sleep = staticmethod(asyncio.sleep)
+
+    async def note_sleep(self, seconds):
+        self.slept.append(seconds)
+        await self.real_sleep(0)
+
+    @staticmethod
+    def http(code):
+        return lambda: urllib.error.HTTPError("http://coordinator", code, "refused", {}, None)
+
+    async def test_the_end_of_a_run_is_reported_after_the_reconnect(self):
+        waiting = asyncio.create_task(self.agent.deliver("run.exited", {"reason": "PROCESS_EXIT"}, job_id="job", fencing_token=1))
+        await asyncio.sleep(0.05)
+        self.assertFalse(waiting.done())
+        self.reconnect()
+        await asyncio.wait_for(waiting, 1)
+        self.assertEqual([m["type"] for m in self.sent], ["run.exited"])
+
+    async def test_progress_does_not_wait(self):
+        self.assertTrue(await asyncio.wait_for(self.agent.forward(Mock(), {"kind": "run.progress", "step": 1}, "job", 1), 1))
+        self.assertEqual(self.sent, [])
+
+    async def test_an_upload_refused_because_of_the_restart_is_tried_again(self):
+        self.agent.ws, self.agent.upload_token = self.socket, "old"
+
+        def lost():  # the restarted coordinator does not know the old token
+            self.agent.ws = self.agent.upload_token = None
+            asyncio.run_coroutine_threadsafe(self.come_back(), loop)
+            return self.http(401)()
+
+        loop = asyncio.get_running_loop()
+        self.assertTrue(await self.upload([lost, None]))
+        self.assertEqual([m["type"] for m in self.sent], ["checkpoint.uploaded"])
+
+    async def come_back(self):
+        await self.real_sleep(0.02)
+        self.reconnect()
+
+    async def test_the_proxy_answering_for_a_stopped_coordinator_is_not_a_refusal(self):
+        self.reconnect()
+        self.assertTrue(await self.upload([self.http(502), self.http(503), None]))
+        self.assertEqual(self.slept, [1, 2])
+
+    async def test_a_refused_file_still_ends_the_run(self):
+        self.reconnect()
+        self.assertFalse(await self.upload([self.http(422)]))
+        self.assertEqual([m["type"] for m in self.sent], ["run.warning"])
+
+    async def test_a_store_that_stays_broken_ends_the_run(self):
+        self.reconnect()
+        self.assertFalse(await self.upload([self.http(500)] * 3))
+
+    async def test_the_hello_comes_first_and_names_the_run(self):
+        self.agent.runner, self.agent.job_id, self.agent.fencing_token = Mock(), "job", 7
+        with patch("ekido_agent.agent.read_gpus", return_value=[]):
+            await self.agent.hello(self.socket)
+        self.assertIsNone(self.agent.ws)  # nothing else can be sent before it
+        self.assertEqual(self.sent[0]["payload"]["running"], {"job_id": "job", "fencing_token": 7})
+        self.agent.runner = None
+        with patch("ekido_agent.agent.read_gpus", return_value=[]):
+            await self.agent.hello(self.socket)
+        self.assertIsNone(self.sent[1]["payload"]["running"])
 
 
 class ResumeDownloads(unittest.TestCase):
