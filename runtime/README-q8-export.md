@@ -26,4 +26,4 @@ use the eventual signed network contract and quality verdict before serving.
 Direct library callers must hold `export_lock` for the entire export themselves.
 
 Real provider export, the five-recipe Q8 score comparison, signed manifest and
-staging serving remain to be tested; see `docs/q8-export-risks.md`.
+live serving remain to be tested; see `../docs/q8-export-risks.md`.
