@@ -125,7 +125,8 @@ def build_llm(spec: dict, exec_config: dict, device: str, data_dir: Path | None,
 
 
 @torch.no_grad()
-def generate_answers(model, tokenizer, prompts: Sequence[str], *, max_new_tokens: int, max_prompt_tokens: int, device: str) -> list[str]:
+def generate_answers(model, tokenizer, prompts: Sequence[str], *, max_new_tokens: int, max_prompt_tokens: int, device: str,
+                     on_answer: Callable[[], None] | None = None) -> list[str]:
     """The model's answer to each prompt. Greedy and one prompt at a time, so the same weights always give the
     same text, whatever the device or batch size."""
     model.eval()
@@ -139,4 +140,6 @@ def generate_answers(model, tokenizer, prompts: Sequence[str], *, max_new_tokens
             eos_token_id=tokenizer.eos_token_id, pad_token_id=pad,
         )
         answers.append(tokenizer.decode(output[0, len(ids):].tolist(), skip_special_tokens=True))
+        if on_answer is not None:
+            on_answer()
     return answers
