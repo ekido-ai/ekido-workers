@@ -47,6 +47,7 @@ TELEMETRY_SECONDS = 2.0
 PROBE_TIMEOUT_SECONDS = 170.0
 PARTITION_SECONDS = 25.0
 UPLOAD_ATTEMPTS = 3
+RETRY_SECONDS = 0.5  # between tries while the coordinator is away
 KEY_WAIT_SECONDS = 30.0  # how long a resume from an encrypted checkpoint waits for the job key
 
 
@@ -108,9 +109,11 @@ class Agent:
 
     # ------------------------------------------------------------ messages
 
-    async def send(self, message_type: str, payload: dict | None = None, *, job_id: str | None = None, fencing_token: int | None = None) -> None:
-        if time.monotonic() < self.silent_until or self.ws is None:
-            return
+    async def send(self, message_type: str, payload: dict | None = None, *, job_id: str | None = None, fencing_token: int | None = None, ws=None) -> bool:
+        """Returns False if there was no connection to send it on. Fine for progress; what a job depends on goes through `deliver`."""
+        ws = ws or self.ws
+        if time.monotonic() < self.silent_until or ws is None:
+            return False
         async with self.send_lock:
             self.seq += 1
             message = {
@@ -124,12 +127,20 @@ class Agent:
             }
             _, message["sig"] = sign_document(message, self.config.worker_key)
             try:
-                await self.ws.send(json.dumps(message))
+                await ws.send(json.dumps(message))
+                return True
             except websockets.ConnectionClosed:
                 # The socket can close before the reconnect loop notices. The run must keep being followed.
                 log.warning("not sent, connection closed: %s", message_type)
+                return False
 
-    async def hello(self) -> None:
+    async def deliver(self, message_type: str, payload: dict, *, job_id: str, fencing_token: int) -> None:
+        """For what a job depends on: its checkpoints and its end. Waits for the connection to come back (the coordinator restarts on
+        every deploy). Only the task that follows the run may call this: the message loop must stay free to reconnect."""
+        while not await self.send(message_type, payload, job_id=job_id, fencing_token=fencing_token):
+            await asyncio.sleep(RETRY_SECONDS)
+
+    async def hello(self, ws) -> None:
         _, enrollment = sign_document(enrollment_document(self.config.provider_id, self.account.address), self.config.wallet_key)
         if self.config.device == "cpu":
             hardware = {"name": "CPU", "uuid": f"cpu-{self.config.provider_id}", "memory_total_mib": None, "compute_cap": "cpu", "driver": None}
@@ -144,7 +155,10 @@ class Agent:
                 "enrollment_sig": enrollment,
                 "mode": self.config.mode,
                 "hardware": hardware,
+                # So a coordinator that restarted knows whether the run it had given this device is still here.
+                "running": {"job_id": self.job_id, "fencing_token": self.fencing_token} if self.runner is not None else None,
             },
+            ws=ws,
         )
 
     # ------------------------------------------------------------ main loop
@@ -159,15 +173,15 @@ class Agent:
                 await self.connect_once()
             except (OSError, websockets.WebSocketException) as exc:
                 log.warning("connection lost: %s", exc)
-            self.ws = None
+            self.ws = self.upload_token = None  # the next connection gets a new token; the old one is refused
             await asyncio.sleep(self.config.reconnect_seconds)
 
     async def connect_once(self) -> None:
         url = self.config.coordinator.rstrip("/") + "/agent/ws"
         async with websockets.connect(url, max_size=16 * 1024 * 1024) as ws:
-            self.ws = ws
             self.seq = int(time.time() * 1000)  # Stays above whatever this agent sent before a restart.
-            await self.hello()
+            await self.hello(ws)
+            self.ws = ws  # Only now: the coordinator takes the first message for the hello, and a run may be waiting to send.
             background = asyncio.create_task(self.heartbeat_loop())
             try:
                 async for raw in ws:
@@ -428,7 +442,7 @@ class Agent:
                         return False
                 if not exit_reported:
                     # Killed from outside, so it couldn't say why. This is what a real crash looks like.
-                    await self.send("run.exited", {"reason": "PROCESS_EXIT", "code": code, "injected": self.injected_exit}, job_id=job_id, fencing_token=token)
+                    await self.deliver("run.exited", {"reason": "PROCESS_EXIT", "code": code, "injected": self.injected_exit}, job_id=job_id, fencing_token=token)
                 if self.runner is runner:
                     self.runner, self.run_task, self.job_id, self.fencing_token = None, None, None, None
                     self.forget_job_key()
@@ -439,7 +453,7 @@ class Agent:
         """A checkpoint couldn't be stored. Later ones would chain to it and be refused, so stop now and fail over."""
         log.info("stopping run: its checkpoint couldn't be stored")
         await asyncio.to_thread(runner.kill)
-        await self.send("run.exited", {"reason": "BAD_CHECKPOINT", "injected": self.injected_exit}, job_id=job_id, fencing_token=token)
+        await self.deliver("run.exited", {"reason": "BAD_CHECKPOINT", "injected": self.injected_exit}, job_id=job_id, fencing_token=token)
         if self.runner is runner:
             self.runner, self.run_task, self.job_id, self.fencing_token = None, None, None, None
             self.forget_job_key()
@@ -453,7 +467,8 @@ class Agent:
         if kind in ("run.started", "run.progress", "run.exited", "run.restored", "fault.applied"):
             if kind == "run.exited":
                 fields["injected"] = self.injected_exit
-            await self.send(kind, fields, job_id=job_id, fencing_token=token)
+            send = self.send if kind == "run.progress" else self.deliver
+            await send(kind, fields, job_id=job_id, fencing_token=token)
         return True
 
     def _host_path(self, runner: Runner, runtime_path: str) -> Path:
@@ -485,7 +500,7 @@ class Agent:
     async def upload_checkpoint(self, runner: Runner, event: dict, job_id: str, token: int) -> bool:
         """Blobs first, then the signed manifest, which is the commit. A crash in between leaves nothing committed.
 
-        Returns False if it couldn't be stored. A dropped connection gets retried. A refusal doesn't,
+        Returns False if it couldn't be stored. A dropped connection or a restarting coordinator gets retried. A refusal doesn't,
         because the store rejects content that doesn't match its hash, and sending it again can't help.
         """
         manifest, directory = event["manifest"], self._host_path(runner, event["path"])
@@ -496,7 +511,7 @@ class Agent:
                 problem = self._encrypted_upload_problem(directory, name)
                 if problem:
                     log.warning("checkpoint at step %s not uploaded: %s", event.get("step"), problem)
-                    await self.send("run.warning", {"rule": "CHECKPOINT_NOT_ENCRYPTED", "detail": problem[:200], "step": event.get("step")}, job_id=job_id, fencing_token=token)
+                    await self.deliver("run.warning", {"rule": "CHECKPOINT_NOT_ENCRYPTED", "detail": problem[:200], "step": event.get("step")}, job_id=job_id, fencing_token=token)
                     return False
         for name, entry in manifest["files"].items():
             # An encrypted (GPCK/2) checkpoint uploads the encrypted blob; the manifest's sha256 is the hash of those stored bytes.
@@ -506,20 +521,26 @@ class Agent:
                 raw = bytearray(path.read_bytes())
                 raw[-1] ^= 0xFF
                 path.write_bytes(raw)
-                await self.send("fault.applied", {"fault": "CORRUPT_CHECKPOINT", "step": event.get("step"), "injected": True}, job_id=job_id, fencing_token=token)
-            for attempt in range(UPLOAD_ATTEMPTS):
+                await self.deliver("fault.applied", {"fault": "CORRUPT_CHECKPOINT", "step": event.get("step"), "injected": True}, job_id=job_id, fencing_token=token)
+            attempt = 0
+            while True:
+                while (credential := self.upload_token) is None:  # not connected: wait, without using up attempts
+                    await asyncio.sleep(RETRY_SECONDS)
                 try:
                     await asyncio.to_thread(self._upload, path, entry["sha256"])
                     break
                 except (OSError, urllib.error.URLError) as exc:
-                    refused = isinstance(exc, urllib.error.HTTPError)
+                    if self.upload_token != credential:
+                        continue  # the connection was lost meanwhile, so this failure says nothing about the file
+                    refused = isinstance(exc, urllib.error.HTTPError) and exc.code < 500 and exc.code not in (401, 408, 429)
                     if refused or attempt == UPLOAD_ATTEMPTS - 1:
                         log.warning("checkpoint at step %s not uploaded: %s", event.get("step"), exc)
-                        await self.send("run.warning", {"rule": "CHECKPOINT_UPLOAD_FAILED", "detail": str(exc)[:200], "step": event.get("step")}, job_id=job_id, fencing_token=token)
+                        await self.deliver("run.warning", {"rule": "CHECKPOINT_UPLOAD_FAILED", "detail": str(exc)[:200], "step": event.get("step")}, job_id=job_id, fencing_token=token)
                         return False
-                    await asyncio.sleep(1 + attempt)
+                    attempt += 1
+                    await asyncio.sleep(attempt)
         _, signature = sign_document(manifest, self.config.worker_key)
-        await self.send("checkpoint.uploaded", {"manifest": manifest, "signature": signature}, job_id=job_id, fencing_token=token)
+        await self.deliver("checkpoint.uploaded", {"manifest": manifest, "signature": signature}, job_id=job_id, fencing_token=token)
         return True
 
     # -------------------------------------------------------------- faults

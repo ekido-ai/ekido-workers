@@ -52,6 +52,7 @@ def make_agent(workdir):
 
     async def capture(kind, payload=None, *, job_id=None, fencing_token=None):
         agent.sent.append({"type": kind, "payload": payload or {}, "job_id": job_id, "fencing_token": fencing_token})
+        return True
 
     agent.send = capture
     return agent
@@ -110,6 +111,7 @@ class Upload(unittest.IsolatedAsyncioTestCase):
                 digest = world.manifest["files"][name]["sha256"]
                 (folder / ciphertext_name(name)).write_bytes(world.store[digest])
             uploaded = []
+            agent.upload_token = "token"
             agent._upload = lambda path, digest: uploaded.append((Path(path).name, digest))
             runner = Mock(workdir=Path(tmp))
             ok = await agent.upload_checkpoint(runner, {"manifest": world.manifest, "path": str(folder), "step": 10}, JOB, 3)
@@ -137,6 +139,7 @@ class Upload(unittest.IsolatedAsyncioTestCase):
                     (folder / ciphertext_name(name)).write_bytes(world.store[world.manifest["files"][name]["sha256"]])
                 damage(folder, NAMES[1])  # the second file is bad: not even the good first one may be sent
                 uploaded = []
+                agent.upload_token = "token"
                 agent._upload = lambda path, digest: uploaded.append(Path(path).name)
                 ok = await agent.upload_checkpoint(Mock(workdir=Path(tmp)), {"manifest": world.manifest, "path": str(folder), "step": 10}, JOB, 3)
                 self.assertFalse(ok)
@@ -159,6 +162,7 @@ class Upload(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(target.resolve().is_file())
                 manifest = {"format": "GPCK/2", "files": {bad: next(iter(world.manifest["files"].values()))}}
                 uploaded = []
+                agent.upload_token = "token"
                 agent._upload = lambda path, digest: uploaded.append(path)
                 self.assertFalse(await agent.upload_checkpoint(Mock(workdir=Path(tmp)), {"manifest": manifest, "path": str(folder), "step": 1}, JOB, 3))
                 self.assertEqual(uploaded, [])
@@ -174,6 +178,7 @@ class Upload(unittest.IsolatedAsyncioTestCase):
                 (folder / name).write_bytes(data)
                 manifest["files"][name] = {"sha256": sha(data), "bytes": len(data)}
             uploaded = []
+            agent.upload_token = "token"
             agent._upload = lambda path, digest: uploaded.append(Path(path).name)
             self.assertTrue(await agent.upload_checkpoint(Mock(workdir=Path(tmp)), {"manifest": manifest, "path": str(folder), "step": 5}, JOB, 3))
             self.assertEqual(sorted(uploaded), sorted(NAMES))
