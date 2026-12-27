@@ -35,6 +35,9 @@ from .evaluate import base_cache_key, evaluate_checkpoint, load_eval_set, sign_r
 from .secure_verdict import sign_checked_verdict
 
 log = logging.getLogger("gpuchain.verifier")
+PROGRESS_INTERVAL_SECONDS = 5.0
+PROGRESS_TIMEOUT_SECONDS = 5.0
+PROGRESS_MAX_FAILURES = 3
 
 
 def _trim_checkpoint_cache(cache: dict, limit: int = 8) -> None:
@@ -304,6 +307,43 @@ class Verifier:
             log.info("evaluation set ready in %.1fs", time.perf_counter() - started)
         return self._eval_sets[key]
 
+    def _make_progress_sender(self, task_id: str | None):
+        """Throttled best-effort progress updates. Stops for this task after a 404 (older coordinator), or after a few
+        failures in a row, so a coordinator that hangs can't slow the check down."""
+        state: dict = {"last_sent": None, "last": None, "sent": None, "disabled": not task_id, "failures": 0}
+
+        def send(done: int, total: int) -> None:
+            if state["disabled"] or total < 1:
+                return
+            last_sent = state["last_sent"]
+            if last_sent is not None and time.monotonic() - last_sent < PROGRESS_INTERVAL_SECONDS:
+                return
+            try:
+                self._call(
+                    "POST",
+                    "/verifier/tasks/progress",
+                    {"address": self.address, "task_id": task_id, "done": done, "total": total},
+                    timeout=PROGRESS_TIMEOUT_SECONDS,
+                )
+                state["sent"], state["failures"] = (done, total), 0
+            except Exception as exc:
+                state["failures"] += 1
+                state["disabled"] = getattr(exc, "code", None) == 404 or state["failures"] >= PROGRESS_MAX_FAILURES
+            state["last_sent"] = time.monotonic()  # after the call: a slow one must not be followed by another at once
+
+        def on_progress(done: int, total: int) -> None:
+            state["last"] = (done, total)
+            send(done, total)
+
+        def finish() -> None:
+            if state["disabled"] or state["last"] is None or state["last"] == state["sent"]:
+                return
+            done, total = state["last"]
+            state["last_sent"] = None
+            send(done, total)
+
+        return on_progress, finish
+
     def handle(self, task: dict) -> dict:
         earlier = self._earlier_final_report(task)
         if earlier is not None:
@@ -317,6 +357,7 @@ class Verifier:
             reference = self._fetch_checkpoint(task["reference_manifest"], root / "reference", identity) if task.get("reference_manifest") else None
             identity = None
             started = time.perf_counter()
+            on_progress, finish_progress = self._make_progress_sender(task.get("task_id"))
             report = evaluate_checkpoint(
                 job_id=task["job_id"],
                 spec=task["spec"],
@@ -329,7 +370,9 @@ class Verifier:
                 is_final=task["is_final"],
                 device=self.device,
                 reference_cache=self._reference_cache,
+                on_progress=on_progress,
             )
+            finish_progress()
             # A candidate often becomes the next reference, so keep only recent entries.
             _trim_checkpoint_cache(self._reference_cache)
             log.info("step %s: %s %s in %.1fs", task["manifest"].get("logical_step"), report["verdict"], report["reasons"], time.perf_counter() - started)

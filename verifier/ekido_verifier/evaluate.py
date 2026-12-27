@@ -10,7 +10,7 @@ import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Callable, Mapping, Sequence
 
 import numpy as np
 import torch
@@ -113,10 +113,10 @@ def load_eval_set(spec: dict, examples: int | None = None, data_dir: Path | None
 
 
 @torch.no_grad()
-def predict(model: torch.nn.Module, eval_set: EvalSet, device: str, batch_size: int = 64) -> Evaluation:
+def predict(model: torch.nn.Module, eval_set: EvalSet, device: str, batch_size: int = 64, *, on_answer: Callable[[], None] | None = None) -> Evaluation:
     """FP32, no autocast and no dropout, always in the same order."""
     if eval_set.recipe_id is not None:
-        return _predict_text(model, eval_set, device)
+        return _predict_text(model, eval_set, device, on_answer=on_answer)
     model.eval()
     predictions, losses = [], []
     n = eval_set.labels.shape[0]
@@ -130,13 +130,16 @@ def predict(model: torch.nn.Module, eval_set: EvalSet, device: str, batch_size: 
     return Evaluation(correct=predicted == eval_set.labels.numpy(), predictions=predicted, loss=sum(losses) / n)
 
 
-def _predict_text(model: torch.nn.Module, eval_set: EvalSet, device: str) -> Evaluation:
+def _predict_text(model: torch.nn.Module, eval_set: EvalSet, device: str, *, on_answer: Callable[[], None] | None = None) -> Evaluation:
     """Generates an answer per test prompt and marks each one passed or failed under the recipe's rule."""
     from ekido_core.recipes import passes, recipe, score
     from ekido_runtime.llm import generate_answers
 
     r = recipe(eval_set.recipe_id)
-    answers = generate_answers(model, model.ekido_tokenizer, eval_set.prompts, max_new_tokens=r.max_answer_tokens, max_prompt_tokens=eval_set.max_prompt_tokens, device=device)
+    if on_answer is None:
+        answers = generate_answers(model, model.ekido_tokenizer, eval_set.prompts, max_new_tokens=r.max_answer_tokens, max_prompt_tokens=eval_set.max_prompt_tokens, device=device)
+    else:
+        answers = generate_answers(model, model.ekido_tokenizer, eval_set.prompts, max_new_tokens=r.max_answer_tokens, max_prompt_tokens=eval_set.max_prompt_tokens, device=device, on_answer=on_answer)
     passed = np.array([passes(r.recipe_id, a, ref, eval_set.scoring) for a, ref in zip(answers, eval_set.references)], dtype=bool)
     mean = score(r.recipe_id, answers, list(eval_set.references), eval_set.scoring)
     return Evaluation(correct=passed, predictions=np.array(answers, dtype=object), loss=1.0 - mean, score=mean)
@@ -190,6 +193,7 @@ def evaluate_checkpoint(
     provider_signature: str | None = None,
     expected_parent: str | None = None,
     reference_cache: dict | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> dict:
     """Produces an unsigned quality report. A checkpoint that can't even be loaded gets a FAIL, not an exception.
 
@@ -211,19 +215,40 @@ def evaluate_checkpoint(
     if reference_dir is None:
         reference_hash, reference_weights = None, None
         reference_eval = reference_cache.get(baseline_key) if reference_cache is not None else None
-        if reference_eval is None:
-            reference_model, _, _ = load_model(spec, None, device)
-            reference_eval = predict(reference_model, eval_set, device)
-            del reference_model
-            if reference_cache is not None:
-                reference_cache[baseline_key] = reference_eval
     else:
         reference_model, reference_manifest, reference_weights = load_model(spec, reference_dir, device)
         reference_hash = manifest_hash(reference_manifest)
         cache_key = (eval_set.hash, reference_hash)
         reference_eval = reference_cache.get(cache_key) if reference_cache is not None else None
+
+    # Count only rounds that will actually run so progress reaches total at the end.
+    on_answer: Callable[[], None] | None = None
+    if on_progress is not None and eval_set.recipe_id is not None:
+        base_needed = is_final and reference_dir is not None and (reference_cache is None or reference_cache.get(baseline_key) is None)
+        rounds = int(reference_eval is None) + 1 + int(base_needed)
+        total = len(eval_set.prompts) * rounds
+        done = 0
+
+        def on_answer() -> None:
+            nonlocal done
+            done += 1
+            on_progress(done, total)
+
+    def run_predict(target_model: torch.nn.Module) -> Evaluation:
+        if on_answer is None:
+            return predict(target_model, eval_set, device)
+        return predict(target_model, eval_set, device, on_answer=on_answer)
+
+    if reference_dir is None:
         if reference_eval is None:
-            reference_eval = predict(reference_model, eval_set, device)
+            reference_model, _, _ = load_model(spec, None, device)
+            reference_eval = run_predict(reference_model)
+            del reference_model
+            if reference_cache is not None:
+                reference_cache[baseline_key] = reference_eval
+    else:
+        if reference_eval is None:
+            reference_eval = run_predict(reference_model)
             if reference_cache is not None:
                 reference_cache[cache_key] = reference_eval
         del reference_model
@@ -248,7 +273,7 @@ def evaluate_checkpoint(
     if reference_weights is not None:
         weights_changed = any(not torch.equal(weights[name], reference_weights[name]) for name in weights)
 
-    candidate = predict(model, eval_set, device)
+    candidate = run_predict(model)
     if reference_cache is not None:
         # An accepted candidate is often the next reference, so this saves evaluating it twice.
         reference_cache[(eval_set.hash, checkpoint_hash)] = candidate
@@ -276,7 +301,7 @@ def evaluate_checkpoint(
             base_eval = reference_cache.get(baseline_key) if reference_cache is not None else None
             if base_eval is None:
                 base_model, _, _ = load_model(spec, None, device)
-                base_eval = predict(base_model, eval_set, device)
+                base_eval = run_predict(base_model)
                 del base_model
                 if reference_cache is not None:
                     reference_cache[baseline_key] = base_eval
