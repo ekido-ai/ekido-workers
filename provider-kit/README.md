@@ -5,7 +5,7 @@ Rent out an NVIDIA GPU, or a CPU, to the Ekido test network and earn test USDC f
 ## What's in here
 
 - `agent/`, `runtime/`, `core/`: the provider agent, the training runtime and the shared library. It's all plain Python source, so you can read every line.
-- `setup.sh` / `setup.ps1`: these make a private environment in `.venv`, install PyTorch for your GPU (or the CPU), and download the model and dataset once.
+- `setup.sh` / `setup.ps1`: these make a private environment in `.venv`, install PyTorch for your GPU (or the CPU), and download the classification model, the default language model (about 1 GB), both tokenizers and the training dataset once.
 - `join.sh` / `join.ps1`: these create your provider key, register your device, and start taking work.
 
 ## Steps

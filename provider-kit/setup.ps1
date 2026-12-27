@@ -1,5 +1,5 @@
 # Ekido provider kit, Windows: a private Python environment in .venv, PyTorch for your GPU
-# (or the CPU), and the model and dataset jobs use. Nothing is installed system-wide.
+# (or the CPU), and the models and dataset jobs use. Nothing is installed system-wide.
 # Run with:  powershell -ExecutionPolicy Bypass -File .\setup.ps1
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
@@ -38,8 +38,19 @@ if ($LASTEXITCODE -ne 0) { throw "Installing PyTorch failed. Check your internet
 & $py -m pip install -r requirements.txt
 if ($LASTEXITCODE -ne 0) { throw "Installing the kit's requirements failed. See the pip message above." }
 
-Write-Host "Downloading the model and dataset once, so jobs start fast..."
+Write-Host "Downloading the models and dataset once, so jobs start fast..."
 & $py -c "from transformers import AutoModel, AutoTokenizer; AutoModel.from_pretrained('distilbert-base-uncased'); AutoTokenizer.from_pretrained('distilbert-base-uncased')"
+& $py -c "
+import sys
+sys.path.insert(0, 'core')
+from ekido_core.job_spec import LLM_BASES, MODEL_REVISIONS
+from transformers import AutoModelForCausalLM, AutoTokenizer
+base = LLM_BASES[0]
+revision = MODEL_REVISIONS[base]
+AutoTokenizer.from_pretrained(base, revision=revision)
+AutoModelForCausalLM.from_pretrained(base, revision=revision)
+"
+if ($LASTEXITCODE -ne 0) { throw "Downloading the language model or tokenizer failed." }
 & $py -c "from datasets import load_dataset; load_dataset('fancyzhx/ag_news')"
 & $py -c "import torch; print('Ready on', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'the CPU')"
 Write-Host ""
