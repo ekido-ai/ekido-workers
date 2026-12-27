@@ -11,6 +11,13 @@ done
 if [ -z "$PY" ]; then echo "Python 3.11 or newer is needed. Install it from python.org, then run this again."; exit 1; fi
 if ! "$PY" -c 'import sys; sys.exit(0 if sys.version_info[:2] >= (3, 11) else 1)'; then echo "$PY is older than 3.11."; exit 1; fi
 
+# Debian and Ubuntu ship Python without the part that makes a private environment, and its own message is easy to miss.
+if ! "$PY" -c 'import ensurepip, venv' >/dev/null 2>&1; then
+  version=$("$PY" -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+  echo "$PY can't make a private environment: its venv part is missing."
+  echo "On Ubuntu or Debian, run this, then ./setup.sh again:  sudo apt install python$version-venv"
+  exit 1
+fi
 "$PY" -m venv .venv
 . .venv/bin/activate
 python -m pip install --quiet --upgrade pip

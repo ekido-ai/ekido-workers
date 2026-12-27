@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -238,6 +240,22 @@ class ProviderKit(unittest.TestCase):
                     exec(code, {})
                 for loader in (transformers.AutoTokenizer, transformers.AutoModelForCausalLM):
                     loader.from_pretrained.assert_called_once_with(base, revision=MODEL_REVISIONS[base])
+
+    @unittest.skipIf(os.name == "nt", "setup.sh is for macOS and Linux")
+    def test_setup_says_how_to_add_a_missing_venv(self):
+        script = Path(__file__).resolve().parents[2] / "provider-kit" / "setup.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            folder, python = Path(tmp, "kit"), Path(tmp, "bin", "python3.12")
+            folder.mkdir()
+            python.parent.mkdir()
+            (folder / "setup.sh").write_bytes(script.read_bytes().replace(b"\r\n", b"\n"))
+            python.write_text('#!/bin/sh\ncase "$2" in *ensurepip*) exit 1;; *print*) echo 3.12;; *version_info*) exit 0;; *) exit 9;; esac\n')
+            python.chmod(0o755)
+            env = {**os.environ, "PATH": f"{python.parent}:{os.environ['PATH']}"}
+            done = subprocess.run(["bash", str(folder / "setup.sh")], env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.returncode, 1, done.stderr)
+            self.assertIn("sudo apt install python3.12-venv", done.stdout)
+            self.assertFalse((folder / ".venv").exists())
 
 
 class Sending(unittest.IsolatedAsyncioTestCase):
