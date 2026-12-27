@@ -26,6 +26,41 @@ powershell -ExecutionPolicy Bypass -File .\join.ps1 --coordinator wss://api.ekid
 
 The website's "Rent out your GPU" page builds the exact join command for you.
 
+## Check that the kit is ours
+
+When a release is signed, `ekido-provider-kit.zip.sig` is published next to the zip and the owner's public key is in `provider-kit/allowed_signers` in this GitHub repo. Until that file is added, releases are not signed yet; you can still check the SHA-256 on the download page and read the Python source before running it.
+
+The SHA-256 comes from the same website as the zip, so someone who can change the zip can change the hash too. The signature check uses an OpenSSH Ed25519 key (`kit@ekido.xyz`, namespace `ekido-provider-kit`) that is never on the website or the server. Always download `allowed_signers` from GitHub, not from the website, so a compromised site cannot swap the zip and the public key together.
+
+macOS or Linux (`ssh-keygen` is preinstalled):
+
+```bash
+curl -LO https://ekido.xyz/ekido-provider-kit.zip
+curl -LO https://ekido.xyz/ekido-provider-kit.zip.sig
+curl -fsSLO https://raw.githubusercontent.com/ekido-ai/ekido-workers/main/provider-kit/allowed_signers
+ssh-keygen -Y verify -f allowed_signers -I kit@ekido.xyz -n ekido-provider-kit -s ekido-provider-kit.zip.sig < ekido-provider-kit.zip && unzip ekido-provider-kit.zip && cd ekido-provider
+```
+
+Windows (PowerShell 5.1; `ssh-keygen` ships with Windows 10/11 OpenSSH):
+
+```powershell
+Invoke-WebRequest https://ekido.xyz/ekido-provider-kit.zip -OutFile ekido-provider-kit.zip
+Invoke-WebRequest https://ekido.xyz/ekido-provider-kit.zip.sig -OutFile ekido-provider-kit.zip.sig
+Invoke-WebRequest https://raw.githubusercontent.com/ekido-ai/ekido-workers/main/provider-kit/allowed_signers -OutFile allowed_signers
+cmd /c "ssh-keygen -Y verify -f allowed_signers -I kit@ekido.xyz -n ekido-provider-kit -s ekido-provider-kit.zip.sig < ekido-provider-kit.zip"
+if ($LASTEXITCODE -eq 0) { Expand-Archive ekido-provider-kit.zip .; cd ekido-provider } else { Write-Warning "Signature check failed. Do not use this file." }
+```
+
+Windows PowerShell 5.1 has no `<` redirection, and piping a zip file through `Get-Content` can corrupt its binary bytes and make the check fail, so the command uses `cmd /c` to pass the raw file straight to `ssh-keygen`. Download `allowed_signers` with `Invoke-WebRequest -OutFile` (do not save it with PowerShell 5.1's `Out-File`, which defaults to UTF-16 and causes `invalid line`).
+
+A valid check exits with code `0` and prints:
+
+```text
+Good "ekido-provider-kit" signature for kit@ekido.xyz with ED25519 key SHA256:...
+```
+
+If it fails or prints `Signature verification failed` or `Could not verify signature`, do not unzip or run the kit.
+
 ## Your key and your money
 
 - **Your key:** on first run, `join` creates a test-network wallet key at `~/.ekido/provider.key` and prints only its address. A key an earlier version made at `~/.gpuchain/provider.key` is used where it is. **Never share that file.** Anyone holding it can sign work and withdraw as you.
