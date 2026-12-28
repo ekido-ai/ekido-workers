@@ -26,7 +26,7 @@ An independent process that judges checkpoints and signs payouts. It runs apart 
 
 ## Limits
 
-- **A failed-job verdict is not signed on this path.** `secure_verdict.py` refuses any verdict where `passed` is not true (`test_fails_closed_for_a_failed_job_until_refund_path_is_ready`). A rejected candidate gets a `FAIL` report from `evaluate.py`; the refund for a failed job needs a separately reviewed path that isn't here yet.
+- **Failed-job refund verdicts** are signed only when the job's own final check recorded a `FAIL` report with `BELOW_ABSOLUTE_FLOOR` or `BASE_MODEL_NOT_BEATEN`, matching a quorum of signed final `FAIL` reports, with zero payouts and a full refund. With `--state-dir` / `VERIFIER_STATE_DIR` set, the verifier refuses to sign a second, different verdict for the same job or a refund for a job it already passed.
 - Verifiers are run by the team in this prototype, so verification is permissioned, not trustless.
 - A pass means no degradation was detected beyond the agreed margin, not that two models are identical.
 
