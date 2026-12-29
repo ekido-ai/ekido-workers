@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -23,6 +24,8 @@ from pathlib import Path
 
 from eth_account import Account
 
+from ekido_core import distill_contract
+from ekido_core.recipes import recipe
 from ekido_core.settlement import build_verdict
 from ekido_core.checkpoint_files import checkpoint_files
 from ekido_core.transfer import download_blob
@@ -31,6 +34,7 @@ from ekido_core import jobkeys
 from ekido_core.checkpoint_crypto import CheckpointError, ciphertext_name, decrypt_checkpoint_files
 from ekido_core.signing import sign_document, sign_verdict, verify_document
 
+from . import generated_rows
 from .evaluate import base_cache_key, evaluate_checkpoint, load_eval_set, sign_report
 from .secure_verdict import sign_checked_verdict
 from .trusted_chain import ChainReadError
@@ -46,6 +50,28 @@ def _trim_checkpoint_cache(cache: dict, limit: int = 8) -> None:
     checkpoints = [key for key in cache if not str(key[1]).startswith('baseline:')]
     for key in checkpoints[:-limit] if limit else checkpoints:
         cache.pop(key, None)
+
+
+def judge_generation(task: dict) -> dict:
+    """Whether generated rows may be shown to the customer and trained on. The device's own report can only count against it."""
+    data = task["rows_jsonl"].encode("utf-8")
+    source = recipe(task["recipe_id"]).columns[0]
+    seeds = [json.loads(line)[source] for line in task["seeds_jsonl"].split("\n") if line]
+    count, reasons = 0, []
+    try:
+        verdict = generated_rows.check_generated_jsonl(data, task["recipe_id"], test_input_hashes=task["test_input_sha256"], seed_inputs=seeds)
+        count, reasons = verdict.rows, list(verdict.reasons)
+        if verdict.passed:
+            rows = [json.loads(line) for line in data.decode("utf-8").split("\n") if line]
+            if distill_contract.jsonl_bytes(rows) != data:
+                reasons.append("NOT_CANONICAL")
+            if generated_rows.check_report(task["report"], verdict):
+                reasons.append("REPORT_MISMATCH")
+        elif not reasons:
+            reasons.append("REFUSED")
+    except (ValueError, TypeError, KeyError, RecursionError):  # built to break the check: that is a refusal, not a reason to stop
+        reasons = ["UNREADABLE"]
+    return {"passed": not reasons, "reasons": reasons, "rows": count, "rows_sha256": hashlib.sha256(data).hexdigest()}
 
 
 def verdict_from_inputs(inputs: dict) -> dict:
@@ -83,6 +109,7 @@ class Verifier:
         self.device = device
         self.eval_examples = eval_examples
         self.poll_seconds = poll_seconds
+        self.checks_generations = True
         self.token: str | None = None
         # Tokenizing the evaluation set is slow, so it's kept between tasks.
         self._eval_sets: dict[str, object] = {}
@@ -367,6 +394,25 @@ class Verifier:
             self._refused(task.get("job_id"), "evaluation", code)
             raise
 
+    def check_generation(self) -> bool:
+        """Checks the rows of one generation job (distill-gen/v1), if any wait. False when there was nothing to do."""
+        if not self.checks_generations:
+            return False
+        try:
+            task = self._call("POST", "/verifier/generations/claim", {"address": self.address})
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:
+                raise
+            self.checks_generations = False  # a Coordinator from before this route
+            return False
+        if task is None:
+            return False
+        verdict = judge_generation(task)
+        log.info("generation job %s: %s rows, %s", task["job_id"], verdict["rows"], "passed" if verdict["passed"] else "refused: " + ", ".join(verdict["reasons"]))
+        self._call("POST", "/verifier/generations", {"address": self.address, "job_id": task["job_id"], "fencing_token": task["fencing_token"],
+                                                     **{k: verdict[k] for k in ("rows_sha256", "passed", "reasons")}})
+        return True
+
     def _evaluate(self, task: dict) -> dict:
         earlier = self._earlier_final_report(task)
         if earlier is not None:
@@ -464,7 +510,8 @@ class Verifier:
                     continue
                 task = self._call("POST", "/verifier/tasks/claim", {"address": self.address})
                 if not task:
-                    time.sleep(self.poll_seconds)
+                    if not self.check_generation():
+                        time.sleep(self.poll_seconds)
                     continue
                 self._call("POST", "/verifier/evaluations", {"task_id": task["task_id"], "report": self.handle(task)})
             except urllib.error.HTTPError as exc:

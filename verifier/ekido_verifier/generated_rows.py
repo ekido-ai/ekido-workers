@@ -198,7 +198,7 @@ def check_generated_jsonl(data: bytes, recipe_id: str, **kwargs) -> Verdict:
     except UnicodeDecodeError:
         return Verdict(False, 0, 1, {"NOT_UTF8": 1})
     rows: list = []
-    for line in text.splitlines():
+    for line in text.split("\n"):  # not splitlines(): that also breaks a row at a rare character inside its text
         if not line.strip():
             continue
         try:

@@ -105,8 +105,9 @@ The probe runs as its own process, so a failed attempt can't leave GPU memory st
 ## Standalone LLM tools
 
 The `train`, `distill` and `export` modules can also be run as standalone commands for
-local experiments. They do not yet connect distillation or export to the provider agent
-or the live inference service. Training needs a validated job spec and a JSONL dataset
+local experiments. For a job from the network, the agent runs `ekido_runtime.run`, which hands
+example generation (`distill-gen/v1`) to `gen_run`. An agent offers that work only when it is started
+with `--generate`; the 7B teacher must already be in its model cache. Training needs a validated job spec and a JSONL dataset
 containing the train and test splits; the dataset hash and counts must match the spec.
 
 ```bash
