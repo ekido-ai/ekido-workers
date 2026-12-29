@@ -28,7 +28,7 @@ The website's "Rent out your GPU" page builds the exact join command for you.
 
 ## Check that the kit is ours
 
-When a release is signed, `ekido-provider-kit.zip.sig` is published next to the zip and the owner's public key is in `provider-kit/allowed_signers` in this GitHub repo. Until that file is added, releases are not signed yet; you can still check the SHA-256 on the download page and read the Python source before running it.
+The kit on the website is signed (since 29 December 2026). `ekido-provider-kit.zip.sig` is published next to the zip, and the owner's public key is in `provider-kit/allowed_signers` in this GitHub repo. Its fingerprint is `SHA256:neKh+kdt/NQZiZdCtn5oIWNOamtUSbwN6ruaY7ZAv6I`. If the signature check fails, don't run the kit.
 
 The SHA-256 comes from the same website as the zip, so someone who can change the zip can change the hash too. The signature check uses an OpenSSH Ed25519 key (`kit@ekido.xyz`, namespace `ekido-provider-kit`) that is never on the website or the server. Always download `allowed_signers` from GitHub, not from the website, so a compromised site cannot swap the zip and the public key together.
 
