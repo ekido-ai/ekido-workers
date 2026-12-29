@@ -18,8 +18,10 @@ RUN pip install --timeout 300 --retries 10 --upgrade "pip>=25.3"
 # The cache mount keeps finished downloads across failed builds and adds nothing to the image.
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install --timeout 300 --retries 10 --resume-retries 20 "torch==${TORCH_VERSION}"
+# bitsandbytes loads the 7B teacher in 4 bits, for example generation (ekido_runtime.gen_run). Training does not use it. The version is
+# the one our recorded teacher runs used.
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install --timeout 300 --retries 10 --resume-retries 20 "transformers==5.25.0" "peft==0.22.0" "safetensors" "datasets" "numpy" "eth-account"
+    pip install --timeout 300 --retries 10 --resume-retries 20 "transformers==5.25.0" "peft==0.22.0" "safetensors" "datasets" "numpy" "eth-account" "bitsandbytes==0.50.2"
 
 RUN useradd --create-home --uid 1000 gpuchain && mkdir -p /hf_cache /work && chown -R gpuchain /hf_cache /work
 USER gpuchain
