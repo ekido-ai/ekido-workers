@@ -28,7 +28,7 @@ from pathlib import Path
 import websockets
 from eth_account import Account
 
-from ekido_core import jobkeys
+from ekido_core import distill_contract, jobkeys
 from ekido_core.signing import sign_document
 from ekido_core.checkpoint_crypto import CheckpointError, ciphertext_name, decrypt_checkpoint_files
 from ekido_core.checkpoint_files import checkpoint_files
@@ -50,6 +50,7 @@ UPLOAD_ATTEMPTS = 3
 CLEAR_ATTEMPTS = 10
 SWEEP_SECONDS = 3600
 RETRY_SECONDS = 0.5  # between tries while the coordinator is away
+MAX_GENERATION_BYTES = 1_500_000  # of a generation job's progress or rows: each goes in one message
 KEY_WAIT_SECONDS = 30.0  # how long a resume from an encrypted checkpoint waits for the job key
 
 
@@ -82,6 +83,7 @@ class AgentConfig:
     # A deliberately bad provider for the demo. The coordinator's INJECTED_FAULT badge must match this.
     fault: dict | None = None
     reconnect_seconds: float = 2.0
+    generate: bool = False  # also takes example generation (distill-gen/v1): the 7B teacher is on this machine and fits its GPU
 
 
 class Agent:
@@ -159,6 +161,7 @@ class Agent:
                 "enrollment_sig": enrollment,
                 "mode": self.config.mode,
                 "hardware": hardware,
+                "workloads": [distill_contract.TEMPLATE] if self.config.generate else [],
                 # So a coordinator that restarted knows whether the run it had given this device is still here.
                 "running": {"job_id": self.job_id, "fencing_token": self.fencing_token} if self.runner is not None else None,
             },
@@ -383,7 +386,9 @@ class Agent:
             return
 
         self._starting = workdir
-        await self.request_job_key(job_id, token)
+        generation = isinstance(config.get("spec"), dict) and config["spec"].get("template") == distill_contract.TEMPLATE
+        if not generation:  # it has no job key: its rows come in the command and go back in messages, never as stored files
+            await self.request_job_key(job_id, token)
         run_config = dict(config)
         manifest = run_config.pop("resume_manifest", None)
         run_config.pop("resume_from_hash", None)
@@ -506,12 +511,35 @@ class Agent:
         fields = {k: v for k, v in event.items() if k not in ("kind", "ts")}
         if kind == "checkpoint.ready":
             return await self.upload_checkpoint(runner, event, job_id, token)
+        if kind == "gen.progress":
+            # A lost one costs nothing: the next one holds everything so far.
+            saved = await asyncio.to_thread(self._read_text, runner.workdir / "seed-progress.json")
+            if saved is not None:
+                await self.send(kind, dict(fields, progress=saved), job_id=job_id, fencing_token=token)
+            return True
+        if kind == "gen.ready":
+            rows = await asyncio.to_thread(self._read_text, runner.workdir / distill_contract.OUTPUT_ROWS)
+            report = await asyncio.to_thread(self._read_text, runner.workdir / distill_contract.OUTPUT_REPORT)
+            if rows is None or report is None:
+                return False
+            await self.deliver(kind, {"rows_jsonl": rows, "report": json.loads(report)}, job_id=job_id, fencing_token=token)
+            return True
         if kind in ("run.started", "run.progress", "run.exited", "run.restored", "fault.applied"):
             if kind == "run.exited":
                 fields["injected"] = self.injected_exit
             send = self.send if kind == "run.progress" else self.deliver
             await send(kind, fields, job_id=job_id, fencing_token=token)
         return True
+
+    @staticmethod
+    def _read_text(path: Path) -> str | None:
+        """A small result of a generation job, or None if it isn't there, is too large for a message, or is being written just now."""
+        try:
+            if path.stat().st_size > MAX_GENERATION_BYTES:
+                return None
+            return path.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None
 
     def _host_path(self, runner: Runner, runtime_path: str) -> Path:
         """The runtime reports paths as it sees them, which differ from the host's inside a container."""
@@ -626,6 +654,7 @@ def main() -> None:
     parser.add_argument("--repo-root", help="Mounts code from here, read-only. Development only.")
     parser.add_argument("--device", help="Force cpu or cuda.")
     parser.add_argument("--no-gpu", action="store_true")
+    parser.add_argument("--generate", action="store_true", help="Also take example generation. Needs the 7B teacher in this machine's model cache and about 6 GB of free GPU memory.")
     parser.add_argument("--fault", help="Injected-fault provider only, for example POISON or LR_TAMPER.")
     parser.add_argument("--fault-at-step", type=int, default=0)
     args = parser.parse_args()
@@ -643,6 +672,7 @@ def main() -> None:
         mode=args.mode,
         docker=DockerOptions(image=args.image, gpu=not args.no_gpu, code_mounts=mounts),
         device=args.device,
+        generate=args.generate,
         fault={"kind": args.fault, "at_step": args.fault_at_step} if args.fault else None,
     )
     asyncio.run(Agent(config).run_forever())

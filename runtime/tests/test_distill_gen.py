@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from ekido_core.distill_contract import input_sha256
 from ekido_runtime.distill_gen import _writer_lock, run_seed_generation
 
 
@@ -25,7 +26,7 @@ class SeedGeneration(unittest.TestCase):
         return [{'text': 'new ' + seeds[0]['text'], 'label': seeds[0]['label']}]
 
     def run_job(self, **changes):
-        args = dict(job_id='job-a', recipe_id='ticket-sorter-hinglish', seed_rows=self.seeds, test_rows=self.tests,
+        args = dict(job_id='job-a', recipe_id='ticket-sorter-hinglish', seed_rows=self.seeds, test_input_sha256=[input_sha256(r['text']) for r in self.tests],
                     out_dir=self.out, teacher_model=None, teacher_tokenizer=None, teacher_id='test/teacher',
                     teacher_revision='a' * 40, generator_revision='b' * 40, per_seed=1,
                     generate=self.generate, set_seed=self.seeding.append)
@@ -57,7 +58,7 @@ class SeedGeneration(unittest.TestCase):
         for changes in ({'job_id': 'other'}, {'generation_seed': 43}, {'teacher_4bit': False},
                         {'generator_revision': 'c' * 40},
                         {'seed_rows': [{'text': 'other customer', 'label': 'refund'}]},
-                        {'test_rows': [{'text': 'different held out', 'label': 'order'}]}):
+                        {'test_input_sha256': [input_sha256('different held out')]}):
             with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, 'does not belong'):
                 self.run_job(**changes)
         path = self.out / 'seed-progress.json'

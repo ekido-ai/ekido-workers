@@ -27,6 +27,7 @@ from pathlib import Path
 
 import torch
 
+from ekido_core import distill_contract
 from ekido_core.canonical import document_hash
 from ekido_core.gpck import (
     CheckpointError,
@@ -349,7 +350,12 @@ def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
         return EXIT_ERROR
-    return run(json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")))
+    config = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    if (config.get("spec") or {}).get("template") == distill_contract.TEMPLATE:
+        from .gen_run import run as generate
+
+        return generate(config)
+    return run(config)
 
 
 if __name__ == "__main__":
