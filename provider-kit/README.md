@@ -7,6 +7,7 @@ Rent out an NVIDIA GPU, or a CPU, to the Ekido test network and earn test USDC f
 - `agent/`, `runtime/`, `core/`: the provider agent, the training runtime and the shared library. It's all plain Python source, so you can read every line.
 - `setup.sh` / `setup.ps1`: these make a private environment in `.venv`, install PyTorch for your GPU (or the CPU), and download the classification model, the default language model (about 1 GB), both tokenizers and the training dataset once.
 - `join.sh` / `join.ps1`: these create your provider key, register your device, and start taking work.
+- `account.sh` / `account.ps1`: these print what this computer earned, or make a signed note to link this computer to your Ekido account. They never create a key or print it.
 
 ## Steps
 
@@ -66,6 +67,26 @@ If it fails or prints `Signature verification failed` or `Could not verify signa
 - **Your key:** on first run, `join` creates a test-network wallet key at `~/.ekido/provider.key` and prints only its address. A key an earlier version made at `~/.gpuchain/provider.key` is used where it is. **Never share that file.** Anyone holding it can sign work and withdraw as you.
 - **What you earn:** your price for every accepted step. Work that's refused, and steps not yet saved in a checkpoint, earn nothing.
 - **Getting it out:** earnings wait in the escrow contract under your address until you call `withdraw()`. See what you're owed on the website's On-chain page.
+
+## What you earned
+
+Once you have joined, you can print what this computer earned as one line of JSON:
+
+macOS or Linux:
+
+```bash
+./account.sh earnings
+./account.sh link --user-id <your-account-id>
+```
+
+Windows (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\account.ps1 earnings
+powershell -ExecutionPolicy Bypass -File .\account.ps1 link --user-id <your-account-id>
+```
+
+`earnings` asks the coordinator for your paid jobs, your total in paise, and where each proof is. `link` sends nothing. It prints a signed note that links this computer to one Ekido account for five minutes. Neither command creates a key or prints it.
 
 ## Your listing on-chain
 
