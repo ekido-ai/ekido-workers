@@ -36,7 +36,7 @@ MAX_ANSWER_BYTES = 2_000_000
 def existing_key(key_file: Path | None = None) -> str:
     key = os.environ.get("PROVIDER_WALLET_KEY", "").strip()
     if key:
-        return key
+        return checked(key, "PROVIDER_WALLET_KEY doesn't hold a key.")
     path = key_file or default_key_file()
     if not path.is_file():
         raise SystemExit("This computer hasn't joined Ekido yet. Start earning first.")
@@ -46,10 +46,14 @@ def existing_key(key_file: Path | None = None) -> str:
         raise SystemExit("Couldn't read this computer's key file.") from None
     if not key:
         raise SystemExit("This computer's key file is empty.")
+    return checked(key, "This computer's key file doesn't hold a key.")
+
+
+def checked(key: str, otherwise: str) -> str:
     try:
         Account.from_key(key)
-    except Exception:  # its own message could quote the file
-        raise SystemExit("This computer's key file doesn't hold a key.") from None
+    except Exception:  # its own message could quote the key
+        raise SystemExit(otherwise) from None
     return key
 
 
