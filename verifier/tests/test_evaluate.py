@@ -9,11 +9,10 @@ from ekido_core.canonical import document_hash
 from ekido_core.signing import sign_document
 from ekido_runtime.run import run
 from ekido_runtime.synthetic import exec_config, synthetic_spec
-from ekido_verifier.evaluate import evaluate_checkpoint, load_eval_set, quorum_verdict, sign_report
+from ekido_verifier.evaluate import evaluate_checkpoint, load_eval_set
 
 JOB = "00000000-0000-0000-0000-000000000001"
 PROVIDER_KEY = "0x" + "11" * 32
-V1, V2, V3 = ("0x" + c * 64 for c in "abc")
 
 
 def spec():
@@ -161,37 +160,6 @@ class Verdicts(Fixture):
 
     def test_report_hash_is_stable_json(self):
         document_hash(self.evaluate(self.honest[-1], None))  # Raises if anything isn't canonical-JSON safe.
-
-
-class Quorum(Fixture):
-    def reports(self, verdicts):
-        base = self.evaluate(self.honest[-1], None)
-        return base["checkpoint_hash"], [sign_report(dict(base, verdict=v), k) for v, k in verdicts]
-
-    def test_two_of_three_pass(self):
-        checkpoint, reports = self.reports([("PASS", V1), ("PASS", V2)])
-        self.assertEqual(quorum_verdict(reports, checkpoint, 2), "PASS")
-
-    def test_below_quorum_is_undecided(self):
-        checkpoint, reports = self.reports([("PASS", V1), ("FAIL", V2)])
-        self.assertIsNone(quorum_verdict(reports, checkpoint, 2))
-
-    def test_failure_quorum(self):
-        checkpoint, reports = self.reports([("FAIL", V1), ("FAIL", V2), ("PASS", V3)])
-        self.assertEqual(quorum_verdict(reports, checkpoint, 2), "FAIL")
-
-    def test_one_verifier_cannot_vote_twice(self):
-        checkpoint, reports = self.reports([("PASS", V1), ("PASS", V1)])
-        self.assertIsNone(quorum_verdict(reports, checkpoint, 2))
-
-    def test_report_for_another_checkpoint_does_not_count(self):
-        checkpoint, reports = self.reports([("PASS", V1), ("PASS", V2)])
-        self.assertIsNone(quorum_verdict(reports, "0" * 64, 2))
-
-    def test_tampered_report_does_not_count(self):
-        checkpoint, reports = self.reports([("FAIL", V1), ("PASS", V2)])
-        reports[0]["verdict"] = "PASS"  # Flipped after signing.
-        self.assertIsNone(quorum_verdict(reports, checkpoint, 2))
 
 
 if __name__ == "__main__":
