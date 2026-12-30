@@ -63,6 +63,39 @@ class FinalBaseQuality(unittest.TestCase):
         self.assertEqual(report['verdict'], 'FAIL')
         self.assertIn('BELOW_ABSOLUTE_FLOOR', report['reasons'])
 
+    def test_only_one_model_is_held_at_a_time(self):
+        live = {'count': 0, 'peak': 0}
+        scores = {'base': evaluation(50), 'previous': evaluation(40), 'candidate': evaluation(90)}
+
+        class TrackedModel:
+            def __init__(self, kind):
+                self.kind = kind
+                live['count'] += 1
+                live['peak'] = max(live['peak'], live['count'])
+
+            def __del__(self):
+                live['count'] -= 1
+
+        def load(_spec, path, _device):
+            if path is None:
+                return TrackedModel('base'), None, None
+            if str(path) == 'previous':
+                return TrackedModel('previous'), {'kind': 'previous'}, None
+            return TrackedModel('candidate'), {'kind': 'candidate'}, None
+
+        with mock.patch('ekido_verifier.evaluate.load_model', side_effect=load), \
+                mock.patch('ekido_verifier.evaluate.predict', side_effect=lambda model, *_: scores[model.kind]), \
+                mock.patch('ekido_verifier.evaluate.manifest_hash', side_effect=lambda manifest: manifest['kind']):
+            report = evaluate_checkpoint(
+                job_id='job', spec=self.spec, policy=self.policy,
+                eval_set=self.eval_set, checkpoint_dir=Path('candidate'),
+                reference_dir=Path('previous'), expected_signer=None,
+                is_final=True, reference_cache={},
+            )
+        self.assertEqual(report['verdict'], 'PASS')
+        self.assertEqual(live['peak'], 1)
+        self.assertEqual(live['count'], 0)
+
 
 if __name__ == '__main__':
     unittest.main()

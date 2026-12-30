@@ -6,6 +6,7 @@ agreed margin on the frozen evaluation set. It doesn't prove the provider did th
 
 from __future__ import annotations
 
+import gc
 import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -244,6 +245,7 @@ def evaluate_checkpoint(
             reference_model, _, _ = load_model(spec, None, device)
             reference_eval = run_predict(reference_model)
             del reference_model
+            gc.collect()
             if reference_cache is not None:
                 reference_cache[baseline_key] = reference_eval
     else:
@@ -252,6 +254,7 @@ def evaluate_checkpoint(
             if reference_cache is not None:
                 reference_cache[cache_key] = reference_eval
         del reference_model
+        gc.collect()
 
     try:
         model, manifest, weights = load_model(spec, Path(checkpoint_dir), device)
@@ -274,6 +277,9 @@ def evaluate_checkpoint(
         weights_changed = any(not torch.equal(weights[name], reference_weights[name]) for name in weights)
 
     candidate = run_predict(model)
+    # Free the candidate model before loading the base model for final comparison (halves peak RAM on 1.5B).
+    del model
+    gc.collect()
     if reference_cache is not None:
         # An accepted candidate is often the next reference, so this saves evaluating it twice.
         reference_cache[(eval_set.hash, checkpoint_hash)] = candidate
@@ -303,6 +309,7 @@ def evaluate_checkpoint(
                 base_model, _, _ = load_model(spec, None, device)
                 base_eval = run_predict(base_model)
                 del base_model
+                gc.collect()
                 if reference_cache is not None:
                     reference_cache[baseline_key] = base_eval
         compared = compare_paired(candidate.correct.tolist(), base_eval.correct.tolist(),
