@@ -83,9 +83,13 @@ class FinalBaseQuality(unittest.TestCase):
                 return TrackedModel('previous'), {'kind': 'previous'}, None
             return TrackedModel('candidate'), {'kind': 'candidate'}, None
 
-        with mock.patch('ekido_verifier.evaluate.load_model', side_effect=load), \
-                mock.patch('ekido_verifier.evaluate.predict', side_effect=lambda model, *_: scores[model.kind]), \
-                mock.patch('ekido_verifier.evaluate.manifest_hash', side_effect=lambda manifest: manifest['kind']):
+        # Use plain functions (not mock side_effect) so call_args_list doesn't retain freed models.
+        def fake_predict(model, *_):
+            return scores[model.kind]
+
+        with mock.patch('ekido_verifier.evaluate.load_model', new=load), \
+                mock.patch('ekido_verifier.evaluate.predict', new=fake_predict), \
+                mock.patch('ekido_verifier.evaluate.manifest_hash', new=lambda manifest: manifest['kind']):
             report = evaluate_checkpoint(
                 job_id='job', spec=self.spec, policy=self.policy,
                 eval_set=self.eval_set, checkpoint_dir=Path('candidate'),
