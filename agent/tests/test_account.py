@@ -214,6 +214,14 @@ class AccountTest(unittest.TestCase):
                 existing_key(key_path)
             self.assertNotIn("secret", str(stop.exception))
 
+    def test_a_wrong_key_in_the_environment_is_refused_without_quoting_it(self):
+        with patch.dict(os.environ, {"PROVIDER_WALLET_KEY": "0xsecret-but-not-a-key"}):
+            with self.assertRaises(SystemExit) as stop:
+                existing_key()
+            self.assertNotIn("secret", str(stop.exception))
+        with patch.dict(os.environ, {"PROVIDER_WALLET_KEY": TEST_KEY}):
+            self.assertEqual(existing_key(), TEST_KEY)
+
     def test_earnings_when_server_is_switched_off(self):
         server, base = _start_server({})
         server.shutdown()
