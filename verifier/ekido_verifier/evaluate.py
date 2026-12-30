@@ -10,7 +10,7 @@ import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Mapping, Sequence
+from typing import Callable, Mapping
 
 import numpy as np
 import torch
@@ -356,20 +356,3 @@ def sign_report(report: dict, private_key: str) -> dict:
     with_signer = dict(report, signer=signer)
     _, signature = sign_document(with_signer, private_key)
     return dict(with_signer, signature=signature)
-
-
-def quorum_verdict(reports: Sequence[dict], checkpoint_hash: str, quorum: int) -> str | None:
-    """PASS or FAIL once `quorum` distinct verifiers agree on this checkpoint, else None.
-
-    Reports can differ slightly across devices, so only the verdict has to match. A failure quorum
-    is checked first, so ties resolve to the safe outcome.
-    """
-    counts: dict[str, set[str]] = {"PASS": set(), "FAIL": set()}
-    for report in reports:
-        if report["checkpoint_hash"] == checkpoint_hash and verify_document(report, report["signature"], report["signer"]):
-            counts[report["verdict"]].add(report["signer"].lower())
-    if len(counts["FAIL"]) >= quorum:
-        return "FAIL"
-    if len(counts["PASS"]) >= quorum:
-        return "PASS"
-    return None
