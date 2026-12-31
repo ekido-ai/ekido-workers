@@ -1,10 +1,10 @@
 # Verifier
 
-An independent process that judges checkpoints and signs payouts. It runs apart from providers and from the coordinator, with its own signing key. Two of three verifiers must sign a verdict before the escrow accepts it.
+An independent process that judges checkpoints and signs payouts. It uses its own signing key. A trusted provider device can also run a verifier. Two of three verifiers must sign a verdict before the escrow accepts it.
 
 ## What it does
 
-1. **Evaluates a candidate checkpoint** (`evaluate.py`). It loads the checkpoint, runs it on the held-out evaluation set in FP32 and compares it with the last accepted checkpoint using a paired bootstrap test. The test and its margin are fixed by the policy hash before training starts. The report is `PASS` or `FAIL`, with reason codes such as `NON_INFERIORITY_FAILED` and `WEIGHTS_UNCHANGED`, and is signed.
+1. **Evaluates a candidate checkpoint** (`evaluate.py`). It loads the checkpoint, runs it on the held-out evaluation set in FP32 (FP16 base weights for 1.5B on CUDA) and compares it with the last accepted checkpoint using a paired bootstrap test. The test and its margin are fixed by the policy hash before training starts. The report is `PASS` or `FAIL`, with reason codes such as `NON_INFERIORITY_FAILED` and `WEIGHTS_UNCHANGED`, and is signed.
 2. **Checks the payout evidence itself** (`payout_check.py`). It re-derives each provider's pay from signed manifests, signed reports and the agreed terms. The payout numbers in the request are only compared against what it computes.
 3. **Reads the chain from its own RPC** (`trusted_chain.py`) for the job's budget, deadline and contract, instead of taking them from the coordinator.
 4. **Signs only a checked verdict** (`secure_verdict.py`). It signs the EIP-712 verdict only when the numbers it computed match the ones it was sent, and refuses otherwise.
