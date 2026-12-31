@@ -35,6 +35,7 @@ from ekido_core.checkpoint_crypto import CheckpointError, ciphertext_name, decry
 from ekido_core.signing import sign_document, sign_verdict, verify_document
 
 from . import generated_rows
+from .capacity import check_assignment, claim_body
 from .evaluate import base_cache_key, evaluate_checkpoint, load_eval_set, sign_report
 from .secure_verdict import sign_checked_verdict
 from .trusted_chain import ChainReadError
@@ -102,11 +103,12 @@ def check_verdict_inputs(inputs: dict, own_address: str, own_final_passes: set) 
 
 
 class Verifier:
-    def __init__(self, coordinator: str, key: str, device: str, eval_examples: int | None, poll_seconds: float = 1.0, *, rpc_url: str | None = None, chain_id: int | None = None, escrow_address: str | None = None, unsafe_local_demo: bool = False, state_dir: str | None = None):
+    def __init__(self, coordinator: str, key: str, device: str, eval_examples: int | None, poll_seconds: float = 1.0, *, rpc_url: str | None = None, chain_id: int | None = None, escrow_address: str | None = None, unsafe_local_demo: bool = False, state_dir: str | None = None, provider_id: str | None = None):
         self.base = coordinator.rstrip("/")
         self.key = key
         self.address = Account.from_key(key).address
         self.device = device
+        self.provider_id = provider_id
         self.eval_examples = eval_examples
         self.poll_seconds = poll_seconds
         self.checks_generations = True
@@ -414,6 +416,7 @@ class Verifier:
         return True
 
     def _evaluate(self, task: dict) -> dict:
+        check_assignment(task, self.provider_id)
         earlier = self._earlier_final_report(task)
         if earlier is not None:
             log.info("job %s: final check already done, sending the signed %s again", task["job_id"], earlier["verdict"])
@@ -508,7 +511,7 @@ class Verifier:
                     if signature:
                         self._call("POST", "/verifier/verdicts", {"job_id": verdict_task["job_id"], "signature": signature})
                     continue
-                task = self._call("POST", "/verifier/tasks/claim", {"address": self.address})
+                task = self._call("POST", "/verifier/tasks/claim", claim_body(self.address, self.provider_id, self.device))
                 if not task:
                     if not self.check_generation():
                         time.sleep(self.poll_seconds)
@@ -532,6 +535,7 @@ def main() -> None:
     parser.add_argument("--coordinator", required=True)
     parser.add_argument("--key", default=os.environ.get("VERIFIER_KEY"), help="Or set VERIFIER_KEY.")
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--provider-id", help="Offer this device for large final checks. Must match the coordinator mapping.")
     parser.add_argument("--eval-examples", type=int, help="Must match the set fixed in the job's policy.")
     parser.add_argument("--rpc-url", default=os.environ.get("VERIFIER_RPC_URL"), help="Verifier's independently configured trusted RPC.")
     parser.add_argument("--chain-id", type=int, default=os.environ.get("VERIFIER_CHAIN_ID"), help="Trusted chain ID.")
@@ -544,7 +548,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     if args.unsafe_local_demo_verdicts:
         log.warning("INSECURE local demo verdicts enabled: coordinator can redirect payouts")
-    Verifier(args.coordinator, args.key, args.device, args.eval_examples, rpc_url=args.rpc_url, chain_id=args.chain_id, escrow_address=args.escrow_address, unsafe_local_demo=args.unsafe_local_demo_verdicts, state_dir=args.state_dir).run_forever()
+    Verifier(args.coordinator, args.key, args.device, args.eval_examples, rpc_url=args.rpc_url, chain_id=args.chain_id, escrow_address=args.escrow_address, unsafe_local_demo=args.unsafe_local_demo_verdicts, state_dir=args.state_dir, provider_id=args.provider_id).run_forever()
 
 
 if __name__ == "__main__":

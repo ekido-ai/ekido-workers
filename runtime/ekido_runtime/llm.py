@@ -84,7 +84,8 @@ def _pretrained(spec: dict, exec_config: dict, device: str):
     model_spec = spec["model"]
     tokenizer = AutoTokenizer.from_pretrained(model_spec["id"], revision=model_spec["revision"])
     model = AutoModelForCausalLM.from_pretrained(
-        model_spec["id"], revision=model_spec["revision"], attn_implementation=exec_config.get("attention_impl", "sdpa"), torch_dtype=torch.float32,
+        model_spec["id"], revision=model_spec["revision"], attn_implementation=exec_config.get("attention_impl", "sdpa"),
+        torch_dtype=torch.float16 if exec_config.get("eval_fp16") and device.startswith("cuda") else torch.float32,
         **_onto(device),
     )
     return tokenizer, model

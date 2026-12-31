@@ -1,4 +1,4 @@
-"""The Quality Guard's evaluator. Runs apart from providers, with its own signing key.
+"""The Quality Guard's evaluator. Uses a separate verifier signing key.
 
 It judges outcomes, not execution: a pass means this checkpoint shows no degradation beyond the
 agreed margin on the frozen evaluation set. It doesn't prove the provider did the training honestly.
@@ -24,6 +24,8 @@ from ekido_core.quality import compare_paired, decide, macro_f1, margin_for
 from ekido_core.signing import sign_document, verify_document
 from ekido_runtime.trainer import trainable_named_params
 from ekido_runtime.workloads import build_workload
+
+from .capacity import use_half_weights
 
 # Fixed for evaluation: the eval path never uses autocast, dropout or a device-dependent batch size.
 EVAL_EXEC = {"micro_batch": 1, "accumulation": 1, "amp": "none", "grad_checkpointing": False, "attention_impl": "sdpa", "loader_workers": 0}
@@ -148,7 +150,8 @@ def _predict_text(model: torch.nn.Module, eval_set: EvalSet, device: str, *, on_
 
 def load_model(spec: dict, checkpoint_dir: Path | None, device: str) -> tuple[torch.nn.Module, dict | None, dict[str, torch.Tensor] | None]:
     """No checkpoint gives the untrained baseline. Loading goes through full GPCK validation."""
-    workload = build_workload(spec, EVAL_EXEC, device, with_data=False)
+    config = dict(EVAL_EXEC, eval_fp16=True) if use_half_weights(spec, device) else EVAL_EXEC
+    workload = build_workload(spec, config, device, with_data=False)
     if checkpoint_dir is None:
         return workload.model, None, None
     manifest, trainable, _ = load_checkpoint(checkpoint_dir, workload.param_shapes(), expected_immutable_hash=document_hash(spec))
