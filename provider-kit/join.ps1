@@ -3,7 +3,7 @@
 $ErrorActionPreference = "Stop"
 $py = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
 if (-not (Test-Path $py)) { throw "Run setup.ps1 first." }
-$env:PYTHONPATH = "$PSScriptRoot\core;$PSScriptRoot\agent;$PSScriptRoot\runtime"
+$env:PYTHONPATH = "$PSScriptRoot\core;$PSScriptRoot\agent;$PSScriptRoot\runtime;$PSScriptRoot\verifier"
 Set-Location $PSScriptRoot
 & $py -m ekido_agent.join @args
 exit $LASTEXITCODE

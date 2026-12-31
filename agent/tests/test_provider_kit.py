@@ -34,10 +34,11 @@ def _make_fake_sources(root: Path, crlf: bool = False) -> tuple[Path, Path, Path
     repo = root / "repo"
     agent_pkg = repo / "agent" / "ekido_agent"
     runtime_pkg = repo / "runtime" / "ekido_runtime"
+    verifier_pkg = repo / "verifier" / "ekido_verifier"
     scripts = root / "scripts"
-    for d in (core_pkg, agent_pkg, runtime_pkg, scripts):
+    for d in (core_pkg, agent_pkg, runtime_pkg, verifier_pkg, scripts):
         d.mkdir(parents=True)
-    for d, mod in ((core_pkg, "core"), (agent_pkg, "agent"), (runtime_pkg, "runtime")):
+    for d, mod in ((core_pkg, "core"), (agent_pkg, "agent"), (runtime_pkg, "runtime"), (verifier_pkg, "verifier")):
         (d / "__init__.py").write_bytes(f'NAME = "{mod}"'.encode() + nl)
         (d / "mod.py").write_bytes(b"def f():" + nl + b"    return 1" + nl)
     # Caches and tests must be skipped, not included or treated as key-like.
@@ -74,6 +75,7 @@ class BuildKitTests(unittest.TestCase):
 
             with zipfile.ZipFile(zip1) as z:
                 names = z.namelist()
+                self.assertIn("ekido-provider/verifier/ekido_verifier/mod.py", names)
                 self.assertFalse(any("__pycache__" in n or "/tests/" in n or n.endswith(".pyc") for n in names))
                 for info in z.infolist():
                     self.assertEqual(info.create_system, 3)
