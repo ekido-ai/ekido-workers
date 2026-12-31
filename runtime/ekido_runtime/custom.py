@@ -1,4 +1,4 @@
-"""Bring-your-own-code jobs (template custom-python/v1). See docs/custom-workloads.md.
+"""Bring-your-own-code jobs (template custom-python/v1).
 
 The client's job.py is untrusted. It's only ever imported inside the agent's Docker sandbox: no network,
 read-only system, non-root, with memory and process limits. The spawner sets EKIDO_SANDBOX=1 there and
