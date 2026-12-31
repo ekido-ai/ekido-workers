@@ -1,6 +1,6 @@
 """Builds the provider kit zip and its SHA-256 file.
 
-Only the agent, runtime and core sources go in, without tests or caches, plus the scripts in this
+Only the agent, runtime, verifier and core sources go in, without tests or caches, plus the scripts in this
 folder. Refuses to build if anything key-like would go in, and normalizes text line endings, order,
 dates and file modes so the same inputs give the same bytes on Windows and Linux.
 """
@@ -73,6 +73,7 @@ def build_kit(core: Path, out: Path, repo: Path = REPO, scripts_dir: Path = HERE
         "core": core_source(core),
         "agent": repo / "agent" / "ekido_agent",
         "runtime": repo / "runtime" / "ekido_runtime",
+        "verifier": repo / "verifier" / "ekido_verifier",
     }
     for top, src in trees.items():
         if not src.is_dir():

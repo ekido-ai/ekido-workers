@@ -6,3 +6,4 @@ numpy
 eth-account
 websockets
 pyrage>=1.4,<2
+psutil>=7,<8
